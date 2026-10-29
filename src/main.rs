@@ -252,7 +252,7 @@ async fn main() -> Result<(), enody::Error> {
         Commands::Update { firmware, force } => {
             enody::update::update_remote_host(firmware, force).await?
         }
-        Commands::SettingGet { key } => setting_get(&key).await?,
+        Commands::SettingGet { key } => setting_get(&key, cli.verbose).await?,
         Commands::SettingSet { key, value } => setting_set(&key, &value, cli.verbose).await?,
         Commands::SettingDelete { key } => setting_delete(&key, cli.verbose).await?,
         Commands::WifiSetup => wifi_setup().await?,
@@ -1034,7 +1034,7 @@ async fn fade(
     Ok(())
 }
 
-async fn setting_get(key: &str) -> Result<(), enody::Error> {
+async fn setting_get(key: &str, verbose: bool) -> Result<(), enody::Error> {
     let discovered = discover_runtimes().await?;
     let runtimes = &discovered.runtimes;
 
@@ -1044,9 +1044,16 @@ async fn setting_get(key: &str) -> Result<(), enody::Error> {
     }
 
     for runtime in runtimes {
-        let Ok(value) = runtime.setting_get::<Vec<u8>>(key).await else {
-            println!("Failed to get setting '{}'", key);
-            continue;
+        if verbose {
+            runtime.enable_logging();
+        }
+        let value = match runtime.setting_get::<Vec<u8>>(key).await {
+            Ok(value) => value,
+            Err(e) => {
+                println!("Failed to get setting '{}'", key);
+                vprintln!(verbose, "  {:?}", e);
+                continue;
+            }
         };
         println!("{}: {:?}", key, value);
     }
@@ -1067,6 +1074,9 @@ async fn setting_set(key: &str, value: &str, verbose: bool) -> Result<(), enody:
     let parsed: Vec<u8> = value.as_bytes().to_vec();
 
     for runtime in runtimes {
+        if verbose {
+            runtime.enable_logging();
+        }
         match runtime.setting_set(key, parsed.clone()).await {
             Ok(()) => vprintln!(verbose, "Set '{}' = {:?}", key, parsed),
             Err(e) => vprintln!(verbose, "Failed to set '{}': {:?}", key, e),
