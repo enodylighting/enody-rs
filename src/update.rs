@@ -52,14 +52,14 @@ enum ResolvedFirmware {
     Payloads(Vec<(u32, Vec<u8>)>),
 }
 
-/// EP01 device selected for firmware update.
+/// Device selected for firmware update: any ESP USB Serial/JTAG host.
 #[derive(Clone, Default)]
-pub struct EP01UpdateTarget {
+pub struct UpdateTarget {
     info: HostInfo,
     ports: Vec<(String, serialport::UsbPortInfo)>,
 }
 
-impl EP01UpdateTarget {
+impl UpdateTarget {
     /// On Linux the `cdc_acm` kernel driver must be bound to the CDC ACM
     /// interfaces for `/dev/ttyACMx` to exist. If a previous rusb session
     /// detached the driver (or the VM host never triggered binding in the
@@ -153,7 +153,7 @@ impl EP01UpdateTarget {
 
             // if the host doesn't exist, add to vec
             if existing_host.is_none() {
-                hosts.push(EP01UpdateTarget::default());
+                hosts.push(UpdateTarget::default());
                 existing_host = hosts.last_mut();
             }
 
@@ -610,7 +610,7 @@ async fn resolve_firmware(
     Ok(ResolvedFirmware::Payloads(payloads))
 }
 
-fn select_update_target(mut hosts: Vec<EP01UpdateTarget>) -> Result<EP01UpdateTarget, Error> {
+fn select_update_target(mut hosts: Vec<UpdateTarget>) -> Result<UpdateTarget, Error> {
     if hosts.is_empty() {
         return Err(Error::Debug("No EP01 devices available.".into()));
     }
@@ -664,10 +664,10 @@ fn select_update_target(mut hosts: Vec<EP01UpdateTarget>) -> Result<EP01UpdateTa
 
 /// Interactive firmware update flow used by the CLI.
 pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Result<(), Error> {
-    let hosts = EP01UpdateTarget::attached().await;
+    let hosts = UpdateTarget::attached().await;
 
     // Warn about unresponsive devices (nil identifier means HostInfo query failed)
-    let unresponsive: Vec<&EP01UpdateTarget> = hosts
+    let unresponsive: Vec<&UpdateTarget> = hosts
         .iter()
         .filter(|h| h.info().identifier == Identifier::nil())
         .collect();

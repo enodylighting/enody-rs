@@ -130,7 +130,7 @@ pub mod spectral;
 pub mod token_store;
 #[cfg(feature = "remote")]
 #[cfg_attr(docsrs, doc(cfg(feature = "remote")))]
-/// EP01 firmware update helpers.
+/// Firmware update helpers.
 pub mod update;
 #[cfg(feature = "remote")]
 #[cfg_attr(docsrs, doc(cfg(feature = "remote")))]
