@@ -151,7 +151,7 @@ pub mod remote {
                 )
                 .await?;
             match message.event {
-                Event::Host(HostEvent::NetworkScanComplete(results)) => Ok(results),
+                Event::Host(HostEvent::NetworkScanComplete(results)) => Ok(*results),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }

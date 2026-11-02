@@ -6,6 +6,7 @@
 //! can match replies to pending commands.
 
 #![allow(clippy::large_enum_variant)]
+use alloc::boxed::Box;
 use core::time::Duration;
 
 use heapless::{String, Vec};
@@ -297,8 +298,8 @@ pub enum HostEvent {
     FixtureInfo(FixtureInfo),
     /// Network scan started.
     NetworkScanStart(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
-    /// Network scan completed.
-    NetworkScanComplete(Vec<Network, NETWORK_SCAN_RESULT_MAX_LEN>),
+    /// Network scan completed. Boxed so the rare large result does not size every queued event.
+    NetworkScanComplete(Box<Vec<Network, NETWORK_SCAN_RESULT_MAX_LEN>>),
     /// Network join started.
     NetworkJoinStart(Network),
     /// Network join completed.

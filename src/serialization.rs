@@ -172,6 +172,21 @@ mod tests {
     use super::*;
     use crate::message::*;
 
+    /// A box is invisible on the wire: the scan result is the variant, then the bare list.
+    #[test]
+    fn boxed_scan_result_keeps_its_wire_format() {
+        let mut networks = heapless::Vec::new();
+        networks
+            .push(Network::Wifi(WifiNetwork::default()))
+            .unwrap();
+        let event = HostEvent::NetworkScanComplete(alloc::boxed::Box::new(networks.clone()));
+        let (mut boxed, mut list) = ([0; 64], [0; 64]);
+        let boxed = postcard::to_slice(&event, &mut boxed).unwrap();
+        let list = postcard::to_slice(&networks, &mut list).unwrap();
+        assert_eq!(boxed[0], 4);
+        assert_eq!(&boxed[1..], &*list);
+    }
+
     /// Create a HostInfo command message and return its framed bytes.
     fn make_host_info_frame() -> Vec<u8> {
         let msg = Message::Command(CommandMessage::root(Command::Host(HostCommand::Info), None));
