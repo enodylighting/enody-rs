@@ -44,7 +44,8 @@ pub mod remote {
         emitter::remote::RemoteEmitter,
         message::{
             Command, CommandMessage, Configuration, EmitterInfo, Event, Flux, SourceCommand,
-            SourceEvent, SourceInfo, SourceState, Transition,
+            SourceEmitterCommand, SourceEmitterEvent, SourceEvent, SourceInfo, SourceState,
+            Transition,
         },
         runtime::remote::RemoteRuntime,
         Identifier,
@@ -89,13 +90,13 @@ pub mod remote {
 
         /// Fetch the number of emitters in this source.
         pub async fn emitter_count(&self) -> Result<u32, crate::Error> {
-            let command = Command::Source(SourceCommand::EmitterCount);
+            let command = Command::Source(SourceCommand::Emitter(SourceEmitterCommand::Count));
             let command_message = CommandMessage::root(command, Some(self.identifier()));
 
             let event_message = self.remote.execute_command(command_message).await?;
 
             match event_message.event {
-                Event::Source(SourceEvent::EmitterCount(count)) => Ok(count),
+                Event::Source(SourceEvent::Emitter(SourceEmitterEvent::Count(count))) => Ok(count),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
@@ -164,13 +165,14 @@ pub mod remote {
 
         /// Fetch information about a specific emitter by index.
         async fn emitter_info(&self, index: u32) -> Result<EmitterInfo, crate::Error> {
-            let command = Command::Source(SourceCommand::EmitterInfo(index));
+            let command =
+                Command::Source(SourceCommand::Emitter(SourceEmitterCommand::Info(index)));
             let command_message = CommandMessage::root(command, Some(self.identifier()));
 
             let event_message = self.remote.execute_command(command_message).await?;
 
             match event_message.event {
-                Event::Source(SourceEvent::EmitterInfo(info)) => Ok(info),
+                Event::Source(SourceEvent::Emitter(SourceEmitterEvent::Info(info))) => Ok(info),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }

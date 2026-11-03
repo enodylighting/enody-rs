@@ -44,7 +44,8 @@ pub mod remote {
     use crate::{
         message::{
             Command, CommandMessage, Configuration, Event, FixtureCommand, FixtureEvent,
-            FixtureInfo, FixtureState, Flux, SourceInfo, Transition,
+            FixtureInfo, FixtureSourceCommand, FixtureSourceEvent, FixtureState, Flux, SourceInfo,
+            Transition,
         },
         runtime::remote::RemoteRuntime,
         source::remote::RemoteSource,
@@ -69,13 +70,13 @@ pub mod remote {
 
         /// Fetch the number of sources in this fixture.
         pub async fn source_count(&self) -> Result<u32, crate::Error> {
-            let command = Command::Fixture(FixtureCommand::SourceCount);
+            let command = Command::Fixture(FixtureCommand::Source(FixtureSourceCommand::Count));
             let command_message = CommandMessage::root(command, Some(self.identifier()));
 
             let event_message = self.remote.execute_command(command_message).await?;
 
             match event_message.event {
-                Event::Fixture(FixtureEvent::SourceCount(count)) => Ok(count),
+                Event::Fixture(FixtureEvent::Source(FixtureSourceEvent::Count(count))) => Ok(count),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
@@ -103,13 +104,14 @@ pub mod remote {
 
         /// Fetch information about a specific source by index.
         async fn source_info(&self, index: u32) -> Result<SourceInfo, crate::Error> {
-            let command = Command::Fixture(FixtureCommand::SourceInfo(index));
+            let command =
+                Command::Fixture(FixtureCommand::Source(FixtureSourceCommand::Info(index)));
             let command_message = CommandMessage::root(command, Some(self.identifier()));
 
             let event_message = self.remote.execute_command(command_message).await?;
 
             match event_message.event {
-                Event::Fixture(FixtureEvent::SourceInfo(info)) => Ok(info),
+                Event::Fixture(FixtureEvent::Source(FixtureSourceEvent::Info(info))) => Ok(info),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
