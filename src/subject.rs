@@ -32,7 +32,7 @@ use crate::message::{
     NetworkCommand, NetworkEvent, NetworkInterfaceCommand, NetworkInterfaceEvent, RuntimeCommand,
     RuntimeEnvironmentCommand, RuntimeEnvironmentEvent, RuntimeEvent, SettingCommand, SettingEvent,
     SourceCommand, SourceEmitterCommand, SourceEmitterEvent, SourceEvent, SpectralDataCommand,
-    SpectralDataEvent, TokenCommand, TokenEvent,
+    SpectralDataEvent, SubscriptionCommand, SubscriptionEvent, TokenCommand, TokenEvent,
 };
 
 /// Longest subject pattern a filter carries.
@@ -214,6 +214,7 @@ impl Subscribable for RuntimeEvent {
             Self::Environment(event) => event.subject(),
             Self::Setting(event) => event.subject(),
             Self::Token(event) => event.subject(),
+            Self::Subscription(event) => event.subject(),
         }
     }
 }
@@ -251,6 +252,20 @@ impl Subscribable for TokenEvent {
             Self::GenerateApproval(_) => Self::SUBJECT.child("generate-approval"),
             Self::Generated(_) => Self::SUBJECT.child("generated"),
             Self::Revoked(_) => Self::SUBJECT.child("revoked"),
+        }
+    }
+}
+
+impl Subscribable for SubscriptionEvent {
+    const SUBJECT: Subject = RuntimeEvent::SUBJECT.child("subscription");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count(_) => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+            Self::Add(_) => Self::SUBJECT.child("add"),
+            Self::Remove(_) => Self::SUBJECT.child("remove"),
+            Self::Clear => Self::SUBJECT.child("clear"),
         }
     }
 }
@@ -442,6 +457,7 @@ impl Subscribable for RuntimeCommand {
             Self::Environment(command) => command.subject(),
             Self::Setting(command) => command.subject(),
             Self::Token(command) => command.subject(),
+            Self::Subscription(command) => command.subject(),
         }
     }
 }
@@ -477,6 +493,20 @@ impl Subscribable for TokenCommand {
         match self {
             Self::Generate => Self::SUBJECT.child("generate"),
             Self::Revoke(_) => Self::SUBJECT.child("revoke"),
+        }
+    }
+}
+
+impl Subscribable for SubscriptionCommand {
+    const SUBJECT: Subject = RuntimeCommand::SUBJECT.child("subscription");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+            Self::Add(_) => Self::SUBJECT.child("add"),
+            Self::Remove(_) => Self::SUBJECT.child("remove"),
+            Self::Clear => Self::SUBJECT.child("clear"),
         }
     }
 }
@@ -636,6 +666,7 @@ mod tests {
                     RuntimeEnvironmentEvent::SUBJECT,
                     SettingEvent::SUBJECT,
                     TokenEvent::SUBJECT,
+                    SubscriptionEvent::SUBJECT,
                 ],
             ),
             (NetworkEvent::SUBJECT, &[NetworkInterfaceEvent::SUBJECT]),
@@ -670,6 +701,7 @@ mod tests {
                     RuntimeEnvironmentCommand::SUBJECT,
                     SettingCommand::SUBJECT,
                     TokenCommand::SUBJECT,
+                    SubscriptionCommand::SUBJECT,
                 ],
             ),
             (NetworkCommand::SUBJECT, &[NetworkInterfaceCommand::SUBJECT]),
@@ -730,6 +762,7 @@ mod tests {
     fn commands_spell_out_their_subjects() {
         let display =
             FixtureCommand::Display(Configuration::Blackbody(2700.0), Flux::Relative(0.5));
+        let add = RuntimeCommand::Subscription(SubscriptionCommand::Add(Event::filter()));
         let batch = EmitterCommand::SpectralData(SpectralDataCommand::SampleBatch(0, 1));
         assert!(FixtureCommand::filter().matches(display.subject()));
         let commands = [
@@ -737,6 +770,10 @@ mod tests {
             (
                 Command::Fixture(display),
                 "dev.enody.command.fixture.display",
+            ),
+            (
+                Command::Runtime(add),
+                "dev.enody.command.runtime.subscription.add",
             ),
             (
                 Command::Emitter(batch),
