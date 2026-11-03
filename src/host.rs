@@ -91,6 +91,11 @@ pub mod remote {
             self.info.version.clone()
         }
 
+        /// The runtime this host answers through.
+        pub fn runtime(&self) -> &RemoteRuntime {
+            &self.remote
+        }
+
         /// Fetch the number of fixtures from the remote device.
         async fn fixture_count(&self) -> Result<u32, crate::Error> {
             let command = Command::Host(HostCommand::Fixture(HostFixtureCommand::Count));

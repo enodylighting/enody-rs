@@ -36,8 +36,10 @@ pub mod remote {
         message::{
             Command, CommandMessage, Event, EventMessage, HostCommand, LogLevel, Message,
             RuntimeCommand, RuntimeEvent, SettingCommand, SettingEvent, SettingKey, SettingValue,
-            StoredSetting, Token, TokenCommand, TokenEvent, Version, FIRMWARE_VERSION_MIN,
+            StoredSetting, SubscriptionCommand, SubscriptionEvent, Token, TokenCommand, TokenEvent,
+            Version, FIRMWARE_VERSION_MIN,
         },
+        subject::Filter,
         Identifier,
     };
     use async_trait::async_trait;
@@ -410,6 +412,75 @@ pub mod remote {
             rx.recv().await.unwrap_or(Err(crate::Error::Busy))
         }
 
+        /// Subscribe this connection to events matching `filter`. They arrive
+        /// through [`Self::next_message`] with no context, starting with the
+        /// current state when `filter` is the first to match it. Over Wi-Fi
+        /// the subscription ends with the connection. Over USB it lasts until
+        /// it is unsubscribed or the fixture restarts, so a USB client starts
+        /// with [`Self::unsubscribe_all`]. The runtime refuses a filter that
+        /// matches nothing it pushes with `Unsupported`, and one it has no
+        /// room for with `Busy`.
+        pub async fn subscribe(&self, filter: Filter) -> Result<(), crate::Error> {
+            match self
+                .subscription_event(SubscriptionCommand::Add(filter))
+                .await?
+            {
+                SubscriptionEvent::Add(_) => Ok(()),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        /// Unsubscribe this connection from `filter`, if it was subscribed.
+        pub async fn unsubscribe(&self, filter: Filter) -> Result<(), crate::Error> {
+            match self
+                .subscription_event(SubscriptionCommand::Remove(filter))
+                .await?
+            {
+                SubscriptionEvent::Remove(_) => Ok(()),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        /// Unsubscribe this connection from every filter.
+        pub async fn unsubscribe_all(&self) -> Result<(), crate::Error> {
+            match self.subscription_event(SubscriptionCommand::Clear).await? {
+                SubscriptionEvent::Clear => Ok(()),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        /// This connection's subscribed filters, oldest first.
+        pub async fn subscriptions(&self) -> Result<Vec<Filter>, crate::Error> {
+            let count = match self.subscription_event(SubscriptionCommand::Count).await? {
+                SubscriptionEvent::Count(count) => count,
+                _ => return Err(crate::Error::UnexpectedResponse),
+            };
+            let mut filters = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                match self
+                    .subscription_event(SubscriptionCommand::Info(index))
+                    .await?
+                {
+                    SubscriptionEvent::Info(filter) => filters.push(filter),
+                    _ => return Err(crate::Error::UnexpectedResponse),
+                }
+            }
+            Ok(filters)
+        }
+
+        async fn subscription_event(
+            &self,
+            command: SubscriptionCommand,
+        ) -> Result<SubscriptionEvent, crate::Error> {
+            match self
+                .runtime_event(RuntimeCommand::Subscription(command))
+                .await?
+            {
+                RuntimeEvent::Subscription(event) => Ok(event),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
         async fn runtime_event(
             &self,
             command: RuntimeCommand,
@@ -547,19 +618,36 @@ pub mod remote {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::message::{FixtureCommand, HostEvent, HostInfo};
+        use crate::{
+            message::{
+                Configuration, FixtureCommand, FixtureEvent, FixtureState, Flux, HostEvent,
+                HostInfo,
+            },
+            subject::Subscribable,
+        };
 
-        /// A runtime that answers only what every firmware answers alike, the
-        /// metadata of its host.
+        /// The one event [`Pusher`] pushes.
+        fn pushed() -> Event {
+            let state = FixtureState::new(Configuration::Blackbody(2700.0), Flux::Relative(0.5));
+            Event::Fixture(FixtureEvent::State(state))
+        }
+
+        fn pattern(pattern: &str) -> Filter {
+            Filter::Subject(pattern.try_into().unwrap())
+        }
+
+        /// A runtime that pushes fixture state: it keeps every filter that
+        /// matches it, and pushes one state when its first filter arrives.
         #[derive(Debug)]
-        struct Firmware {
+        struct Pusher {
             version: Version,
+            filters: std::sync::Mutex<Vec<Filter>>,
             outbox: mpsc::UnboundedSender<Result<Message, crate::Error>>,
             inbox: AsyncMutex<mpsc::UnboundedReceiver<Result<Message, crate::Error>>>,
         }
 
         #[async_trait]
-        impl RemoteRuntimeConnection for Firmware {
+        impl RemoteRuntimeConnection for Pusher {
             fn identifier(&self) -> Identifier {
                 Identifier::nil()
             }
@@ -590,7 +678,54 @@ pub mod remote {
                     let _ = self.outbox.send(Ok(Message::Event(answer)));
                     return Ok(());
                 }
-                Err(crate::Error::Argument)
+                let Command::Runtime(RuntimeCommand::Subscription(subscription)) = &command.command
+                else {
+                    return Err(crate::Error::Argument);
+                };
+                let mut filters = self.filters.lock().unwrap();
+                let first = filters.is_empty();
+                let answer = match subscription {
+                    SubscriptionCommand::Add(filter) if !filter.matches(pushed().subject()) => {
+                        Err(crate::Error::Unsupported)
+                    }
+                    SubscriptionCommand::Add(filter) => {
+                        if !filters.contains(filter) {
+                            filters.push(filter.clone());
+                        }
+                        Ok(SubscriptionEvent::Add(filter.clone()))
+                    }
+                    SubscriptionCommand::Remove(filter) => {
+                        filters.retain(|held| held != filter);
+                        Ok(SubscriptionEvent::Remove(filter.clone()))
+                    }
+                    SubscriptionCommand::Clear => {
+                        filters.clear();
+                        Ok(SubscriptionEvent::Clear)
+                    }
+                    SubscriptionCommand::Count => {
+                        Ok(SubscriptionEvent::Count(filters.len() as u32))
+                    }
+                    SubscriptionCommand::Info(index) => filters
+                        .get(*index as usize)
+                        .map(|filter| SubscriptionEvent::Info(filter.clone()))
+                        .ok_or(crate::Error::Argument),
+                };
+                let answer = answer.map_or_else(Event::Error, |event| {
+                    Event::Runtime(RuntimeEvent::Subscription(event))
+                });
+                let answer = EventMessage::response_to(&command, answer);
+                let _ = self.outbox.send(Ok(Message::Event(answer)));
+
+                if first && !filters.is_empty() {
+                    let push = EventMessage {
+                        identifier: uuid::Uuid::new_v4(),
+                        context: None,
+                        resource: None,
+                        event: pushed(),
+                    };
+                    let _ = self.outbox.send(Ok(Message::Event(push)));
+                }
+                Ok(())
             }
 
             async fn recv_message(&self) -> Result<Message, crate::Error> {
@@ -604,16 +739,59 @@ pub mod remote {
         }
 
         #[tokio::test]
+        async fn subscriptions_add_up_and_push_until_the_connection_ends() {
+            let (outbox, inbox) = mpsc::unbounded_channel();
+            let end = outbox.clone();
+            let runtime = RemoteRuntime::new(Box::new(Pusher {
+                version: FIRMWARE_VERSION_MIN,
+                filters: Default::default(),
+                outbox,
+                inbox: AsyncMutex::new(inbox),
+            }));
+            runtime.connect().await.unwrap();
+            let (state, fixture) = (pushed().subject().filter(), FixtureEvent::filter());
+
+            runtime.subscribe(state.clone()).await.unwrap();
+            let Message::Event(push) = runtime.next_message().await.unwrap() else {
+                panic!("not an event");
+            };
+            assert_eq!(
+                push.event.subject().to_string(),
+                "dev.enody.event.fixture.state"
+            );
+            let log = runtime
+                .subscribe(pattern("dev.enody.event.runtime.log"))
+                .await;
+            assert!(matches!(log, Err(crate::Error::Unsupported)));
+
+            runtime.subscribe(fixture.clone()).await.unwrap();
+            let both = runtime.subscriptions().await.unwrap();
+            assert_eq!(both.as_slice(), [state.clone(), fixture.clone()]);
+            runtime.unsubscribe(state).await.unwrap();
+            assert_eq!(runtime.subscriptions().await.unwrap().as_slice(), [fixture]);
+            runtime.unsubscribe_all().await.unwrap();
+            assert!(runtime.subscriptions().await.unwrap().is_empty());
+
+            end.send(Err(crate::Error::Timeout)).unwrap();
+            assert!(matches!(
+                runtime.next_message().await,
+                Err(crate::Error::Timeout)
+            ));
+        }
+
+        #[tokio::test]
         async fn older_firmware_is_refused_but_still_identified() {
             let (outbox, inbox) = mpsc::unbounded_channel();
-            let runtime = RemoteRuntime::new(Box::new(Firmware {
+            let runtime = RemoteRuntime::new(Box::new(Pusher {
                 version: Version::new(0, 2, 5),
+                filters: Default::default(),
                 outbox,
                 inbox: AsyncMutex::new(inbox),
             }));
             runtime.connect().await.unwrap();
             let old = |result| matches!(result, Err(crate::Error::Outdated(v)) if v == Version::new(0, 2, 5));
 
+            assert!(old(runtime.subscribe(FixtureEvent::filter()).await));
             assert!(old(runtime.generate_token().await.map(|_| ())));
             let state = CommandMessage::root(Command::Fixture(FixtureCommand::State), None);
             assert!(old(runtime.execute_command(state).await.map(|_| ())));
