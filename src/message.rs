@@ -442,10 +442,8 @@ pub enum FixtureCommand {
     Info,
     /// Display a configuration at a target flux.
     Display(Configuration, Flux),
-    /// Request the number of sources.
-    SourceCount,
-    /// Request metadata for the source at the given index.
-    SourceInfo(u32),
+    /// Commands for the fixture's sources.
+    Source(FixtureSourceCommand),
     /// Request the fixture's current target state.
     State,
     /// Transition fixture state over time.
@@ -459,10 +457,8 @@ pub enum FixtureEvent {
     Info(FixtureInfo),
     /// Display command response.
     Display(Configuration, Flux),
-    /// Source count response.
-    SourceCount(u32),
-    /// Source metadata response.
-    SourceInfo(SourceInfo),
+    /// Responses about the fixture's sources.
+    Source(FixtureSourceEvent),
     /// Fixture state response.
     State(FixtureState),
     /// Transition start response.
@@ -477,6 +473,24 @@ pub enum FixtureEvent {
     /// transitions this state equals the transition target; for interrupted
     /// transitions it is the state at the time of interruption.
     TransitionEnd(Transition<FixtureState>, FixtureState),
+}
+
+/// Commands for the sources of a fixture.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum FixtureSourceCommand {
+    /// Request the number of sources.
+    Count,
+    /// Request metadata for the source at the given index.
+    Info(u32),
+}
+
+/// Responses about the sources of a fixture.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum FixtureSourceEvent {
+    /// Source count response.
+    Count(u32),
+    /// Source metadata response.
+    Info(SourceInfo),
 }
 
 /// Metadata describing a fixture.
@@ -512,10 +526,8 @@ pub enum SourceCommand {
     Info,
     /// Display a configuration at a target flux.
     Display(Configuration, Flux),
-    /// Request the number of emitters.
-    EmitterCount,
-    /// Request metadata for the emitter at the given index.
-    EmitterInfo(u32),
+    /// Commands for the source's emitters.
+    Emitter(SourceEmitterCommand),
     /// Request the source's current target state.
     State,
     /// Transition source state over time.
@@ -529,10 +541,8 @@ pub enum SourceEvent {
     Info(SourceInfo),
     /// Display command response.
     Display(Configuration, Flux),
-    /// Emitter count response.
-    EmitterCount(u32),
-    /// Emitter metadata response.
-    EmitterInfo(EmitterInfo),
+    /// Responses about the source's emitters.
+    Emitter(SourceEmitterEvent),
     /// Source state response.
     State(SourceState),
     /// Transition start response.
@@ -547,6 +557,24 @@ pub enum SourceEvent {
     /// transitions this state equals the transition target; for interrupted
     /// transitions it is the state at the time of interruption.
     TransitionEnd(Transition<SourceState>, SourceState),
+}
+
+/// Commands for the emitters of a source.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SourceEmitterCommand {
+    /// Request the number of emitters.
+    Count,
+    /// Request metadata for the emitter at the given index.
+    Info(u32),
+}
+
+/// Responses about the emitters of a source.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SourceEmitterEvent {
+    /// Emitter count response.
+    Count(u32),
+    /// Emitter metadata response.
+    Info(EmitterInfo),
 }
 
 /// Metadata describing a source.
@@ -866,14 +894,10 @@ pub enum EnvironmentCommand {
     Info,
     /// Display a configuration across the environment.
     Display(Configuration, Flux),
-    /// Request the number of runtimes.
-    RuntimeCount,
-    /// Request metadata for the runtime at the given index.
-    RuntimeInfo(u32),
-    /// Request the number of fixtures across the environment.
-    FixtureCount,
-    /// Request metadata for the fixture at the given index.
-    FixtureInfo(u32),
+    /// Commands for the environment's runtimes.
+    Runtime(EnvironmentRuntimeCommand),
+    /// Commands for the fixtures across the environment.
+    Fixture(EnvironmentFixtureCommand),
 }
 
 /// Events emitted by an environment.
@@ -883,14 +907,46 @@ pub enum EnvironmentEvent {
     Info(EnvironmentInfo),
     /// Environment display response.
     Display(Configuration, Flux),
+    /// Responses about the environment's runtimes.
+    Runtime(EnvironmentRuntimeEvent),
+    /// Responses about the fixtures across the environment.
+    Fixture(EnvironmentFixtureEvent),
+}
+
+/// Commands for the runtimes of an environment.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum EnvironmentRuntimeCommand {
+    /// Request the number of runtimes.
+    Count,
+    /// Request metadata for the runtime at the given index.
+    Info(u32),
+}
+
+/// Responses about the runtimes of an environment.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum EnvironmentRuntimeEvent {
     /// Runtime count response.
-    RuntimeCount(u32),
+    Count(u32),
     /// Runtime metadata response.
-    RuntimeInfo(RuntimeInfo),
+    Info(RuntimeInfo),
+}
+
+/// Commands for the fixtures across an environment.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum EnvironmentFixtureCommand {
+    /// Request the number of fixtures.
+    Count,
+    /// Request metadata for the fixture at the given index.
+    Info(u32),
+}
+
+/// Responses about the fixtures across an environment.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum EnvironmentFixtureEvent {
     /// Fixture count response.
-    FixtureCount(u32),
+    Count(u32),
     /// Fixture metadata response and its runtime index.
-    FixtureInfo(FixtureInfo, u32),
+    Info(FixtureInfo, u32),
 }
 
 /// Metadata describing an environment.

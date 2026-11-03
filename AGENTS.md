@@ -78,9 +78,10 @@ Remote traversal is count-then-index based:
 
 - `RemoteRuntime::host()` queries `HostCommand::Info`.
 - `RemoteHost::fixtures()` queries `HostFixtureCommand::Count`, then `Info(index)`.
-- `RemoteFixture::sources()` queries `SourceCount`, then `SourceInfo(index)`.
-- `RemoteSource::emitters()` queries `EmitterCount`, then
-  `EmitterInfo(index)`.
+- `RemoteFixture::sources()` queries `FixtureSourceCommand::Count`, then
+  `Info(index)`.
+- `RemoteSource::emitters()` queries `SourceEmitterCommand::Count`, then
+  `Info(index)`.
 
 Typical USB discovery:
 
