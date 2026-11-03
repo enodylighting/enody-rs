@@ -900,8 +900,15 @@ mod remote {
                             .read_message(payload.as_slice(), &mut decrypted)
                             .map_err(noise_error)?
                     };
-                    let message: Message = postcard::from_bytes(&decrypted[..decrypted_len])
-                        .map_err(|_| crate::Error::Serialization)?;
+
+                    // A newer runtime may push events this SDK cannot read, drop these messages
+                    // and move on.
+                    let Ok(message) = postcard::from_bytes::<Message>(&decrypted[..decrypted_len])
+                    else {
+                        log::trace!("failed to deserialize message");
+                        continue;
+                    };
+
                     if message_tx.send(message).await.is_err() {
                         return Ok(());
                     }
