@@ -124,6 +124,8 @@ pub mod serialization;
 pub mod source;
 /// Spectral sample and spectral data containers.
 pub mod spectral;
+/// Event subjects and subscription filters.
+pub mod subject;
 #[cfg(all(feature = "std", feature = "cli"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "cli"))))]
 /// Host-side persistence for saved WiFi authentication tokens.
