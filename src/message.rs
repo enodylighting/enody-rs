@@ -12,7 +12,7 @@ use core::{ops::RangeInclusive, time::Duration};
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};
 
-use crate::{spectral::SpectralSample, Identifier, Measurement};
+use crate::{spectral::SpectralSample, subject::Filter, Identifier, Measurement};
 
 /// Maximum number of spectral samples returned by one sample-batch response.
 pub const SPECTRAL_SAMPLE_BATCH_SIZE: usize = 32;
@@ -751,6 +751,8 @@ pub enum RuntimeCommand {
     Setting(SettingCommand),
     /// WiFi authentication token commands.
     Token(TokenCommand),
+    /// Commands for the subscriptions of the link this arrives on.
+    Subscription(SubscriptionCommand),
 }
 
 /// Events emitted by a runtime.
@@ -768,6 +770,8 @@ pub enum RuntimeEvent {
     Setting(SettingEvent),
     /// WiFi authentication token responses.
     Token(TokenEvent),
+    /// Responses about the subscriptions of the link.
+    Subscription(SubscriptionEvent),
 }
 
 /// Metadata describing a runtime.
@@ -843,6 +847,41 @@ pub enum TokenEvent {
     Generated(Token),
     /// Token revocation completed.
     Revoked(TokenKeyId),
+}
+
+/// Commands for the subscriptions of the link a command arrives on. Events
+/// matching any subscribed filter are pushed with no context: over Wi-Fi until
+/// the session ends, over USB until they are removed or the fixture restarts.
+/// Commands are not pushed, so a filter for commands alone is refused.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SubscriptionCommand {
+    /// Request the number of filters held.
+    Count,
+    /// Request the filter at the given index, oldest first.
+    Info(u32),
+    /// Add a filter. Refused with `Unsupported` when the filter matches
+    /// nothing the runtime pushes, and with `Busy` when the link has no room
+    /// for another. A filter already held stays as it is.
+    Add(Filter),
+    /// Remove a filter, if it is held.
+    Remove(Filter),
+    /// Remove every filter.
+    Clear,
+}
+
+/// Responses about the subscriptions of a link.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SubscriptionEvent {
+    /// Filter count response.
+    Count(u32),
+    /// The filter at the requested index.
+    Info(Filter),
+    /// Add response: the filter, now held.
+    Add(Filter),
+    /// Remove response: the filter, no longer held.
+    Remove(Filter),
+    /// Clear response: nothing is held.
+    Clear,
 }
 
 /// Log output emitted by a remote runtime.
