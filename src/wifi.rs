@@ -91,7 +91,7 @@ mod remote {
     use super::*;
     use crate::{
         environment::{DiscoveryEnvironment, Environment, EnvironmentRuntimeEvent},
-        message::{Event, Message, RuntimeEvent, Token, TokenEvent},
+        message::{Event, Message, RuntimeEvent, Token, TokenEvent, Version, FIRMWARE_VERSION_MIN},
         runtime::remote::{RemoteRuntime, RemoteRuntimeConnection},
         Identifier,
     };
@@ -725,6 +725,9 @@ mod remote {
         }
 
         /// Generate a new WiFi token for a discovered device.
+        ///
+        /// Fails with [`crate::Error::Outdated`] when the device advertises
+        /// firmware older than [`FIRMWARE_VERSION_MIN`].
         pub async fn generate_token_from_discovered_device_with_approval<F>(
             device: &WifiDiscoveredDevice,
             on_approval: F,
@@ -732,6 +735,12 @@ mod remote {
         where
             F: FnMut(&str),
         {
+            let version = device.firmware_version.as_deref();
+            if let Some(version) = version.and_then(|version| version.parse::<Version>().ok()) {
+                if version < FIRMWARE_VERSION_MIN {
+                    return Err(crate::Error::Outdated(version));
+                }
+            }
             let endpoint = device.endpoint().ok_or(crate::Error::Argument)?;
             Self::generate_token_from_endpoint_with_approval(endpoint, on_approval).await
         }

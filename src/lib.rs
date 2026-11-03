@@ -184,4 +184,8 @@ pub enum Error {
     Permission,
     /// Operation was canceled.
     Canceled,
+    /// The host runs firmware older than
+    /// [`message::FIRMWARE_VERSION_MIN`], the version it reports. Update it
+    /// over USB.
+    Outdated(message::Version),
 }

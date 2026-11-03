@@ -187,6 +187,21 @@ mod tests {
         assert_eq!(&boxed[1..], &*list);
     }
 
+    /// Every firmware asks and answers this the same way, which is how a client
+    /// tells firmware too old to speak to and updates it: these bytes never change.
+    #[test]
+    fn host_info_keeps_its_wire_format() {
+        let (mut query, mut answer) = ([0; 8], [0; 64]);
+        let query = postcard::to_slice(&Command::Host(HostCommand::Info), &mut query).unwrap();
+        assert_eq!(query, [1, 0]);
+        let info = HostInfo {
+            version: Version::new(0, 3, 0),
+            identifier: crate::Identifier::nil(),
+        };
+        let answer = postcard::to_slice(&Event::Host(HostEvent::Info(info)), &mut answer).unwrap();
+        assert_eq!(&answer[..6], [2, 0, 0, 3, 0, 16]);
+    }
+
     /// Create a HostInfo command message and return its framed bytes.
     fn make_host_info_frame() -> Vec<u8> {
         let msg = Message::Command(CommandMessage::root(Command::Host(HostCommand::Info), None));
