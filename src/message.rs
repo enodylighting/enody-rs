@@ -7,7 +7,7 @@
 
 #![allow(clippy::large_enum_variant)]
 use alloc::boxed::Box;
-use core::time::Duration;
+use core::{ops::RangeInclusive, time::Duration};
 
 use heapless::{String, Vec};
 use serde::{Deserialize, Serialize};
@@ -608,8 +608,6 @@ impl SourceState {
 pub enum EmitterCommand {
     /// Request emitter metadata.
     Info,
-    /// Request the supported flux range.
-    FluxRange,
     /// Set the target flux.
     FluxSet(Flux),
     /// Request spectral data.
@@ -623,8 +621,6 @@ pub enum EmitterCommand {
 pub enum EmitterEvent {
     /// Emitter metadata response.
     Info(EmitterInfo),
-    /// Flux range response as `(minimum, maximum)`.
-    FluxRange(Flux, Flux),
     /// Flux set response.
     FluxSet(Flux),
     /// Spectral data response.
@@ -637,12 +633,16 @@ pub enum EmitterEvent {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EmitterInfo {
     identifier: Identifier,
+    flux_range: RangeInclusive<Flux>,
 }
 
 impl EmitterInfo {
-    /// Creates emitter metadata for an identifier.
-    pub fn new(identifier: Identifier) -> Self {
-        Self { identifier }
+    /// Creates emitter metadata for an identifier and the flux it supports.
+    pub fn new(identifier: Identifier, flux_range: RangeInclusive<Flux>) -> Self {
+        Self {
+            identifier,
+            flux_range,
+        }
     }
 }
 
@@ -650,6 +650,11 @@ impl EmitterInfo {
     /// Returns the emitter identifier.
     pub fn identifier(&self) -> Identifier {
         self.identifier
+    }
+
+    /// Returns the flux the emitter supports.
+    pub fn flux_range(&self) -> &RangeInclusive<Flux> {
+        &self.flux_range
     }
 }
 
@@ -672,10 +677,6 @@ impl EmitterState {
 pub enum SpectralDataCommand {
     /// Request spectral data metadata.
     Info,
-    /// Request the wavelength domain.
-    Domain,
-    /// Request the number of samples.
-    SampleCount,
     /// Request one sample by index.
     Sample(u32),
     /// Request samples in the half-open index range `[start, end)`.
@@ -687,10 +688,6 @@ pub enum SpectralDataCommand {
 pub enum SpectralDataEvent {
     /// Spectral data metadata response.
     Info(SpectralDataInfo),
-    /// Wavelength domain response as `(minimum, maximum)`.
-    Domain(Measurement, Measurement),
-    /// Number of samples available.
-    SampleCount(u32),
     /// One spectral sample.
     Sample(SpectralSample),
     /// Batch of spectral samples.
@@ -701,17 +698,38 @@ pub enum SpectralDataEvent {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SpectralDataInfo {
     identifier: Identifier,
+    domain: RangeInclusive<Measurement>,
+    sample_count: u32,
 }
 
 impl SpectralDataInfo {
-    /// Creates spectral data metadata for an identifier.
-    pub fn new(identifier: Identifier) -> Self {
-        Self { identifier }
+    /// Creates spectral data metadata for an identifier, the wavelengths its
+    /// samples cover and the number of samples.
+    pub fn new(
+        identifier: Identifier,
+        domain: RangeInclusive<Measurement>,
+        sample_count: u32,
+    ) -> Self {
+        Self {
+            identifier,
+            domain,
+            sample_count,
+        }
     }
 
     /// Returns the spectral data identifier.
     pub fn identifier(&self) -> Identifier {
         self.identifier
+    }
+
+    /// Returns the wavelengths the samples cover.
+    pub fn domain(&self) -> &RangeInclusive<Measurement> {
+        &self.domain
+    }
+
+    /// Returns the number of samples available.
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
     }
 }
 

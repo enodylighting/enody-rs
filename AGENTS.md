@@ -141,8 +141,8 @@ fixture
 `Configuration::Manual` display applies those per-emitter values rather than
 asking the product to compute a blackbody or chromatic mix.
 
-`RemoteEmitter::spectral_data()` downloads spectral data by querying sample
-count and reading samples in `SampleBatch` chunks.
+`RemoteEmitter::spectral_data()` downloads spectral data by reading the sample
+count from `SpectralDataCommand::Info` and the samples in `SampleBatch` chunks.
 
 Long-running fixture/source animation uses `message::Transition<State>`:
 

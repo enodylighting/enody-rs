@@ -87,23 +87,22 @@ pub mod remote {
 
         /// Retrieve the full spectral data from the remote emitter.
         ///
-        /// Sends Info, SampleCount, then batched SampleBatch commands to collect
-        /// all spectral samples from the device.
+        /// Sends Info for the sample count, then batched SampleBatch commands
+        /// to collect all spectral samples from the device.
         pub async fn spectral_data(&self) -> Result<SpectralData, crate::Error> {
             let emitter_id = self.identifier();
 
-            // 1. Query sample count
-            let command = Command::Emitter(EmitterCommand::SpectralData(
-                SpectralDataCommand::SampleCount,
-            ));
+            // 1. Query the sample count
+            let command = Command::Emitter(EmitterCommand::SpectralData(SpectralDataCommand::Info));
             let command_message = CommandMessage::root(command, Some(emitter_id));
             let event_message = self.remote.execute_command(command_message).await?;
 
-            let Event::Emitter(EmitterEvent::SpectralData(SpectralDataEvent::SampleCount(count))) =
+            let Event::Emitter(EmitterEvent::SpectralData(SpectralDataEvent::Info(info))) =
                 event_message.event
             else {
                 return Err(crate::Error::UnexpectedResponse);
             };
+            let count = info.sample_count();
 
             // 2. Collect samples in batches
             let mut samples: HeaplessVec<SpectralSample, 401> = HeaplessVec::new();
