@@ -1,9 +1,11 @@
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use enody::{
     environment::{DiscoveryEnvironment, Environment},
     fixture::remote::RemoteFixture,
-    message::{Network, SourceState, Token, Version, WifiAuth, FIRMWARE_VERSION_MIN},
+    host::remote::RemoteHost,
+    message::{Message, Network, SourceState, Token, Version, WifiAuth, FIRMWARE_VERSION_MIN},
     runtime::remote::RemoteRuntime,
+    subject::{Filter, Subscribable},
     token_store::TokenStore,
     usb::UsbEnvironment,
     wifi::{WifiConnection, WifiDiscoveredDevice, WifiEnvironment},
@@ -120,6 +122,15 @@ enum Commands {
     /// Monitor USB hotplug events (arrived/left)
     Hotplug,
 
+    /// Print the events a host pushes for the given subject patterns
+    Subscribe {
+        /// NATS-style patterns: `*` is any one token, a final `>` the rest
+        #[arg(default_value = "dev.enody.event.fixture.state")]
+        subjects: Vec<String>,
+        #[command(flatten)]
+        target: HostTarget,
+    },
+
     /// Set all fixtures to a blackbody configuration
     SetBlackbody {
         /// Correlated color temperature in Kelvin
@@ -232,6 +243,17 @@ enum Commands {
     },
 }
 
+/// Which host a command goes to.
+#[derive(Args)]
+struct HostTarget {
+    /// The start of the host's identifier
+    #[arg(long)]
+    host: Option<String>,
+    /// Reach the host over Wi-Fi at this `address:port` instead of discovering it
+    #[arg(long)]
+    address: Option<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<(), enody::Error> {
     env_logger::Builder::from_default_env()
@@ -252,6 +274,7 @@ async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
         Commands::State => state_devices().await?,
         Commands::Monitor => monitor_devices().await?,
         Commands::Hotplug => hotplug_monitor().await?,
+        Commands::Subscribe { subjects, target } => subscribe(&subjects, &target).await?,
         Commands::SetBlackbody { cct, flux } => set_blackbody(cct, flux, cli.verbose).await?,
         Commands::SetChromaticity { x, y, flux } => {
             set_chromaticity(x, y, flux, cli.verbose).await?
@@ -284,6 +307,41 @@ async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
     }
 
     Ok(())
+}
+
+/// The one host a command means. Keeps what keeps it connected.
+async fn target_host(
+    target: &HostTarget,
+) -> Result<(Option<DiscoveredRuntimes>, RemoteHost), enody::Error> {
+    let wanted = |host: &Identifier| {
+        let prefix = target.host.as_deref().unwrap_or_default();
+        host.to_string().starts_with(prefix)
+    };
+    if let Some(address) = &target.address {
+        let tokens = TokenStore::load()?.into_tokens();
+        let token = tokens.iter().find(|token| wanted(&token.host_id));
+        let runtime = WifiConnection::runtime_from_endpoint(
+            token.ok_or(enody::Error::Argument)?,
+            address.as_str(),
+        )?;
+        runtime.connect().await?;
+        return Ok((None, runtime.host().await?));
+    }
+    let discovered = discover_runtimes().await?;
+    let mut hosts = Vec::new();
+    for runtime in &discovered.runtimes {
+        if let Ok(host) = runtime.host().await {
+            hosts.push(host);
+        }
+    }
+    hosts.retain(|host| wanted(&host.identifier()));
+    match hosts.pop() {
+        Some(host) if hosts.is_empty() => Ok((Some(discovered), host)),
+        Some(_) => Err(enody::Error::Debug(
+            "Several devices: pick one with --host.".into(),
+        )),
+        None => Err(enody::Error::Debug("No such device.".into())),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -466,6 +524,41 @@ async fn monitor_devices() -> Result<(), enody::Error> {
 
     println!("\nShutting down...");
     Ok(())
+}
+
+async fn subscribe(subjects: &[String], target: &HostTarget) -> Result<(), enody::Error> {
+    let filters = subjects
+        .iter()
+        .map(|subject| subject.as_str().try_into().map(Filter::Subject))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| enody::Error::Argument)?;
+    let (_connected, host) = target_host(target).await?;
+    let runtime = host.runtime();
+    // A USB link outlives this process, so start from nothing and leave nothing.
+    runtime.unsubscribe_all().await?;
+    for (subject, filter) in subjects.iter().zip(filters) {
+        if let Err(error) = runtime.subscribe(filter).await {
+            let why = match error {
+                enody::Error::Unsupported => "pushes nothing matching",
+                enody::Error::Busy => "has no room for",
+                _ => "refused",
+            };
+            eprintln!("{} {why} {subject}", host.identifier());
+            // Leave nothing held, as on Ctrl+C. The refusal is the error to report.
+            let _ = runtime.unsubscribe_all().await;
+            return Err(error);
+        }
+        println!("{} subscribed {subject}", host.identifier());
+    }
+    loop {
+        let message = tokio::select! {
+            message = runtime.next_message() => message?,
+            _ = tokio::signal::ctrl_c() => return runtime.unsubscribe_all().await,
+        };
+        if let Message::Event(event) = message {
+            println!("{} {:?}", event.event.subject(), event.event);
+        }
+    }
 }
 
 async fn hotplug_monitor() -> Result<(), enody::Error> {
