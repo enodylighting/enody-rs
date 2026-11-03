@@ -628,22 +628,12 @@ pub enum RuntimeCommand {
     Info,
     /// Request the host metadata.
     Host,
-    /// Request the number of environments.
-    EnvironmentCount,
-    /// Request metadata for the environment at the given index.
-    EnvironmentInfo(u32),
-    /// Read a stored setting.
-    SettingGet(SettingKey),
-    /// Write a stored setting.
-    SettingSet(SettingKey, SettingValue),
-    /// Delete a stored setting.
-    SettingDelete(SettingKey),
-    /// Reset settings to device defaults.
-    SettingReset,
-    /// Generate a WiFi authentication token.
-    TokenGenerate,
-    /// Revoke a WiFi authentication token.
-    TokenRevoke(TokenKeyId),
+    /// Environment commands.
+    Environment(RuntimeEnvironmentCommand),
+    /// Stored setting commands.
+    Setting(SettingCommand),
+    /// WiFi authentication token commands.
+    Token(TokenCommand),
 }
 
 /// Events emitted by a runtime.
@@ -655,26 +645,12 @@ pub enum RuntimeEvent {
     Log(LogEvent),
     /// Host metadata response.
     Host(HostInfo),
-    /// Environment count response.
-    EnvironmentCount(u32),
-    /// Environment metadata response.
-    EnvironmentInfo(EnvironmentInfo),
-    /// Stored setting response.
-    SettingGet(SettingKey, StoredSetting),
-    /// Stored setting write response.
-    SettingSet(SettingKey),
-    /// Stored setting delete response.
-    SettingDelete(SettingKey),
-    /// Settings reset response.
-    SettingReset,
-    /// Token generation has started.
-    TokenGenerateStart,
-    /// Token generation requires the given physical approval instruction.
-    TokenGenerateApproval(TokenApprovalMethod),
-    /// Token generation completed.
-    TokenGenerated(Token),
-    /// Token revocation completed.
-    TokenRevoked(TokenKeyId),
+    /// Environment responses.
+    Environment(RuntimeEnvironmentEvent),
+    /// Stored setting responses.
+    Setting(SettingEvent),
+    /// WiFi authentication token responses.
+    Token(TokenEvent),
 }
 
 /// Metadata describing a runtime.
@@ -684,6 +660,72 @@ pub struct RuntimeInfo {
     pub version: Version,
     /// Stable runtime identifier.
     pub identifier: Identifier,
+}
+
+/// Commands for the environments a runtime knows.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum RuntimeEnvironmentCommand {
+    /// Request the number of environments.
+    Count,
+    /// Request metadata for the environment at the given index.
+    Info(u32),
+}
+
+/// Responses about the environments a runtime knows.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum RuntimeEnvironmentEvent {
+    /// Environment count response.
+    Count(u32),
+    /// Environment metadata response.
+    Info(EnvironmentInfo),
+}
+
+/// Commands for a runtime's stored settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SettingCommand {
+    /// Read a stored setting.
+    Get(SettingKey),
+    /// Write a stored setting.
+    Set(SettingKey, SettingValue),
+    /// Delete a stored setting.
+    Delete(SettingKey),
+    /// Reset settings to device defaults.
+    Reset,
+}
+
+/// Responses about a runtime's stored settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SettingEvent {
+    /// Stored setting response.
+    Get(SettingKey, StoredSetting),
+    /// Stored setting write response.
+    Set(SettingKey),
+    /// Stored setting delete response.
+    Delete(SettingKey),
+    /// Settings reset response.
+    Reset,
+}
+
+/// Commands for WiFi authentication tokens.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum TokenCommand {
+    /// Generate a WiFi authentication token.
+    Generate,
+    /// Revoke a WiFi authentication token.
+    Revoke(TokenKeyId),
+}
+
+/// Responses about WiFi authentication tokens.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum TokenEvent {
+    /// Token generation has started.
+    GenerateStart,
+    /// Token generation requires the given physical approval instruction.
+    GenerateApproval(TokenApprovalMethod),
+    /// Token generation completed.
+    Generated(Token),
+    /// Token revocation completed.
+    Revoked(TokenKeyId),
 }
 
 /// Log output emitted by a remote runtime.

@@ -35,7 +35,8 @@ pub mod remote {
         host::remote::RemoteHost,
         message::{
             Command, CommandMessage, Event, EventMessage, LogLevel, Message, RuntimeCommand,
-            RuntimeEvent, SettingKey, SettingValue, StoredSetting, Token,
+            RuntimeEvent, SettingCommand, SettingEvent, SettingKey, SettingValue, StoredSetting,
+            Token, TokenCommand, TokenEvent,
         },
         Identifier,
     };
@@ -402,6 +403,17 @@ pub mod remote {
             rx.recv().await.unwrap_or(Err(crate::Error::Busy))
         }
 
+        async fn runtime_event(
+            &self,
+            command: RuntimeCommand,
+        ) -> Result<RuntimeEvent, crate::Error> {
+            let command = CommandMessage::root(Command::Runtime(command), None);
+            match self.execute_command(command).await?.event {
+                Event::Runtime(event) => Ok(event),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
         /// Create a RemoteHost by querying the device for its host information.
         pub async fn host(&self) -> Result<RemoteHost, crate::Error> {
             RemoteHost::from_runtime(self.clone()).await
@@ -411,7 +423,7 @@ pub mod remote {
         ///
         /// This is intended for use over a trusted connection, such as USB.
         pub async fn generate_token(&self) -> Result<Token, crate::Error> {
-            let command = Command::Runtime(RuntimeCommand::TokenGenerate);
+            let command = Command::Runtime(RuntimeCommand::Token(TokenCommand::Generate));
             let message = self
                 .execute_command_with_timeout_until(
                     CommandMessage::root(command, None),
@@ -419,13 +431,13 @@ pub mod remote {
                     |message| {
                         matches!(
                             message.event,
-                            Event::Runtime(RuntimeEvent::TokenGenerated(_))
+                            Event::Runtime(RuntimeEvent::Token(TokenEvent::Generated(_)))
                         )
                     },
                 )
                 .await?;
             match message.event {
-                Event::Runtime(RuntimeEvent::TokenGenerated(token)) => Ok(token),
+                Event::Runtime(RuntimeEvent::Token(TokenEvent::Generated(token))) => Ok(token),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
@@ -439,18 +451,10 @@ pub mod remote {
             Value: serde::de::DeserializeOwned,
         {
             let key = SettingKey::try_from(key).map_err(|_| crate::Error::Argument)?;
-            let command = Command::Runtime(RuntimeCommand::SettingGet(key));
-            let message = self
-                .execute_command(CommandMessage::root(command, None))
-                .await?;
-            match message.event {
-                Event::Runtime(RuntimeEvent::SettingGet(_, StoredSetting::Missing)) => {
-                    Err(crate::Error::InsufficientData)
-                }
-                Event::Runtime(RuntimeEvent::SettingGet(_, StoredSetting::Private)) => {
-                    Err(crate::Error::Permission)
-                }
-                Event::Runtime(RuntimeEvent::SettingGet(_, StoredSetting::Public(bytes))) => {
+            match self.setting_event(SettingCommand::Get(key)).await? {
+                SettingEvent::Get(_, StoredSetting::Missing) => Err(crate::Error::InsufficientData),
+                SettingEvent::Get(_, StoredSetting::Private) => Err(crate::Error::Permission),
+                SettingEvent::Get(_, StoredSetting::Public(bytes)) => {
                     let value = postcard::from_bytes(bytes.as_slice())
                         .map_err(|_| crate::Error::Serialization)?;
                     Ok(value)
@@ -468,12 +472,11 @@ pub mod remote {
             let bytes = postcard::to_allocvec(&value).map_err(|_| crate::Error::Serialization)?;
             let setting_value =
                 SettingValue::from_slice(&bytes).map_err(|_| crate::Error::Serialization)?;
-            let command = Command::Runtime(RuntimeCommand::SettingSet(key, setting_value));
-            let message = self
-                .execute_command(CommandMessage::root(command, None))
-                .await?;
-            match message.event {
-                Event::Runtime(RuntimeEvent::SettingSet(_)) => Ok(()),
+            match self
+                .setting_event(SettingCommand::Set(key, setting_value))
+                .await?
+            {
+                SettingEvent::Set(_) => Ok(()),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
@@ -481,12 +484,18 @@ pub mod remote {
         /// Delete a stored setting by key.
         pub async fn setting_delete(&self, key: &str) -> Result<(), crate::Error> {
             let key = SettingKey::try_from(key).map_err(|_| crate::Error::Argument)?;
-            let command = Command::Runtime(RuntimeCommand::SettingDelete(key));
-            let message = self
-                .execute_command(CommandMessage::root(command, None))
-                .await?;
-            match message.event {
-                Event::Runtime(RuntimeEvent::SettingDelete(_)) => Ok(()),
+            match self.setting_event(SettingCommand::Delete(key)).await? {
+                SettingEvent::Delete(_) => Ok(()),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        async fn setting_event(
+            &self,
+            command: SettingCommand,
+        ) -> Result<SettingEvent, crate::Error> {
+            match self.runtime_event(RuntimeCommand::Setting(command)).await? {
+                RuntimeEvent::Setting(event) => Ok(event),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
