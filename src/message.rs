@@ -90,9 +90,14 @@ pub struct Version {
     patch: u16,
 }
 
+/// The oldest firmware this SDK speaks to. Older firmware numbers its commands
+/// differently and would misread them, but it answers [`HostCommand::Info`] the
+/// same way, so a client can tell it apart and update it over USB.
+pub const FIRMWARE_VERSION_MIN: Version = Version::new(0, 3, 0);
+
 impl Version {
     /// Creates a version from major, minor, and patch components.
-    pub fn new(major: u8, minor: u8, patch: u16) -> Self {
+    pub const fn new(major: u8, minor: u8, patch: u16) -> Self {
         Self {
             major,
             minor,

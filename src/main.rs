@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use enody::{
     environment::{DiscoveryEnvironment, Environment},
     fixture::remote::RemoteFixture,
-    message::{Network, SourceState, Token, WifiAuth},
+    message::{Network, SourceState, Token, Version, WifiAuth, FIRMWARE_VERSION_MIN},
     runtime::remote::RemoteRuntime,
     token_store::TokenStore,
     usb::UsbEnvironment,
@@ -34,14 +34,27 @@ struct DiscoveredRuntimes {
     runtimes: Vec<RemoteRuntime>,
 }
 
+/// The hosts behind `runtimes`. Says which run firmware too old for this tool.
 async fn collect_host_ids(runtimes: &[RemoteRuntime]) -> HashSet<Identifier> {
     let mut host_ids = HashSet::new();
     for runtime in runtimes {
         if let Ok(host) = runtime.host().await {
-            host_ids.insert(host.identifier());
+            let info = host.info();
+            if info.version < FIRMWARE_VERSION_MIN {
+                eprintln!("Device {}: {}", info.identifier, outdated(&info.version));
+            }
+            host_ids.insert(info.identifier);
         }
     }
     host_ids
+}
+
+/// What to do about a device whose firmware this tool cannot speak to.
+fn outdated(version: &Version) -> String {
+    format!(
+        "firmware {version} is older than {FIRMWARE_VERSION_MIN}, which this tool needs. \
+         Update it over USB with `enody update`."
+    )
 }
 
 async fn discover_runtimes() -> Result<DiscoveredRuntimes, enody::Error> {
@@ -61,7 +74,9 @@ async fn discover_runtimes() -> Result<DiscoveredRuntimes, enody::Error> {
     .await
     {
         Ok(environment) => {
-            runtimes.extend(environment.runtimes());
+            let wifi = environment.runtimes();
+            collect_host_ids(&wifi).await;
+            runtimes.extend(wifi);
             Some(environment)
         }
         Err(error) => {
@@ -223,7 +238,14 @@ async fn main() -> Result<(), enody::Error> {
         .format_timestamp_millis()
         .init();
 
-    let cli = EnodyCLI::parse();
+    let result = run(EnodyCLI::parse()).await;
+    if let Err(enody::Error::Outdated(version)) = &result {
+        eprintln!("This device's {}", outdated(version));
+    }
+    result
+}
+
+async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
     match cli.command {
         Commands::List => list_devices().await?,
         Commands::Info => info_devices().await?,

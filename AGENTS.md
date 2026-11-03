@@ -83,6 +83,13 @@ Remote traversal is count-then-index based:
 - `RemoteSource::emitters()` queries `SourceEmitterCommand::Count`, then
   `Info(index)`.
 
+The SDK speaks to firmware `message::FIRMWARE_VERSION_MIN` (0.3.0) and newer.
+Older firmware numbers its commands differently, so `RemoteRuntime` sends no
+command but `HostCommand::Info` until the host reports a version that new, and
+fails with `Error::Outdated(version)` on older firmware.
+`RemoteRuntime::host()` works on every firmware, so a client can still
+identify such a host and update it over USB.
+
 Typical USB discovery:
 
 ```rust

@@ -34,9 +34,9 @@ pub mod remote {
     use crate::{
         host::remote::RemoteHost,
         message::{
-            Command, CommandMessage, Event, EventMessage, LogLevel, Message, RuntimeCommand,
-            RuntimeEvent, SettingCommand, SettingEvent, SettingKey, SettingValue, StoredSetting,
-            Token, TokenCommand, TokenEvent,
+            Command, CommandMessage, Event, EventMessage, HostCommand, LogLevel, Message,
+            RuntimeCommand, RuntimeEvent, SettingCommand, SettingEvent, SettingKey, SettingValue,
+            StoredSetting, Token, TokenCommand, TokenEvent, Version, FIRMWARE_VERSION_MIN,
         },
         Identifier,
     };
@@ -99,6 +99,8 @@ pub mod remote {
         message_rx: AsyncMutex<tokio::sync::mpsc::Receiver<Result<Message, crate::Error>>>,
         /// Whether to log incoming Log events using the log crate
         logging_enabled: AtomicBool,
+        /// The firmware version the host reported on this connection.
+        version: std::sync::Mutex<Option<Version>>,
         dispatch_task: AsyncMutex<Option<JoinHandle<()>>>,
     }
 
@@ -127,6 +129,7 @@ pub mod remote {
                 message_tx,
                 message_rx: AsyncMutex::new(message_rx),
                 logging_enabled: AtomicBool::new(false),
+                version: std::sync::Mutex::new(None),
                 dispatch_task: AsyncMutex::new(None),
             });
 
@@ -248,6 +251,8 @@ pub mod remote {
             if let Ok(mut rx) = self.inner.message_rx.try_lock() {
                 while rx.try_recv().is_ok() {}
             }
+            // The host may have been updated since it was last asked.
+            *self.inner.version.lock().unwrap() = None;
 
             self.inner.connection.connect().await?;
             Self::ensure_dispatch_task(&self.inner).await;
@@ -310,6 +315,7 @@ pub mod remote {
         where
             F: FnMut(&EventMessage) -> bool,
         {
+            self.gate(&command.command).await?;
             let command_debug = format!("{:?}", command.command);
             let context = command.identifier;
             let (response_tx, mut response_rx) = mpsc::channel(Self::COMMAND_EVENT_BUFFER);
@@ -383,6 +389,7 @@ pub mod remote {
 
         /// Send a command message (fire-and-forget).
         pub async fn send_command(&self, command: CommandMessage) -> Result<(), crate::Error> {
+            self.gate(&command.command).await?;
             let message = Message::Command(command);
             self.inner.connection.send_message(message).await
         }
@@ -415,8 +422,39 @@ pub mod remote {
         }
 
         /// Create a RemoteHost by querying the device for its host information.
+        ///
+        /// Every firmware answers this the same way, so unlike any other command
+        /// it also reaches firmware older than [`FIRMWARE_VERSION_MIN`], to tell
+        /// such a host apart and update it.
         pub async fn host(&self) -> Result<RemoteHost, crate::Error> {
-            RemoteHost::from_runtime(self.clone()).await
+            let host = RemoteHost::from_runtime(self.clone()).await?;
+            *self.inner.version.lock().unwrap() = Some(host.version());
+            Ok(host)
+        }
+
+        /// Older firmware numbers its commands differently and would misread
+        /// them, so every command but [`HostCommand::Info`] waits until the host
+        /// has said it runs [`FIRMWARE_VERSION_MIN`] or newer.
+        async fn gate(&self, command: &Command) -> Result<(), crate::Error> {
+            match command {
+                Command::Host(HostCommand::Info) => Ok(()),
+                _ => self.supported().await,
+            }
+        }
+
+        /// Fails with [`crate::Error::Outdated`] unless the host runs firmware
+        /// this SDK speaks to. Asks once per connection.
+        async fn supported(&self) -> Result<(), crate::Error> {
+            let known = self.inner.version.lock().unwrap().clone();
+            let version = match known {
+                Some(version) => version,
+                // Boxed: making the host comes back through this gate.
+                None => Box::pin(self.host()).await?.version(),
+            };
+            match version < FIRMWARE_VERSION_MIN {
+                true => Err(crate::Error::Outdated(version)),
+                false => Ok(()),
+            }
         }
 
         /// Generate and return a new WiFi authentication token.
@@ -503,6 +541,85 @@ pub mod remote {
         /// Get a reference to the underlying connection.
         pub fn connection(&self) -> Arc<dyn RemoteRuntimeConnection> {
             self.inner.connection.clone()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::message::{FixtureCommand, HostEvent, HostInfo};
+
+        /// A runtime that answers only what every firmware answers alike, the
+        /// metadata of its host.
+        #[derive(Debug)]
+        struct Firmware {
+            version: Version,
+            outbox: mpsc::UnboundedSender<Result<Message, crate::Error>>,
+            inbox: AsyncMutex<mpsc::UnboundedReceiver<Result<Message, crate::Error>>>,
+        }
+
+        #[async_trait]
+        impl RemoteRuntimeConnection for Firmware {
+            fn identifier(&self) -> Identifier {
+                Identifier::nil()
+            }
+
+            fn is_connected(&self) -> bool {
+                true
+            }
+
+            async fn connect(&self) -> Result<(), crate::Error> {
+                Ok(())
+            }
+
+            async fn disconnect(&self) -> Result<(), crate::Error> {
+                Ok(())
+            }
+
+            async fn send_message(&self, message: Message) -> Result<(), crate::Error> {
+                let Message::Command(command) = message else {
+                    return Err(crate::Error::Argument);
+                };
+                if let Command::Host(HostCommand::Info) = command.command {
+                    let info = HostInfo {
+                        version: self.version.clone(),
+                        identifier: Identifier::nil(),
+                    };
+                    let answer =
+                        EventMessage::response_to(&command, Event::Host(HostEvent::Info(info)));
+                    let _ = self.outbox.send(Ok(Message::Event(answer)));
+                    return Ok(());
+                }
+                Err(crate::Error::Argument)
+            }
+
+            async fn recv_message(&self) -> Result<Message, crate::Error> {
+                self.inbox
+                    .lock()
+                    .await
+                    .recv()
+                    .await
+                    .unwrap_or(Err(crate::Error::Busy))
+            }
+        }
+
+        #[tokio::test]
+        async fn older_firmware_is_refused_but_still_identified() {
+            let (outbox, inbox) = mpsc::unbounded_channel();
+            let runtime = RemoteRuntime::new(Box::new(Firmware {
+                version: Version::new(0, 2, 5),
+                outbox,
+                inbox: AsyncMutex::new(inbox),
+            }));
+            runtime.connect().await.unwrap();
+            let old = |result| matches!(result, Err(crate::Error::Outdated(v)) if v == Version::new(0, 2, 5));
+
+            assert!(old(runtime.generate_token().await.map(|_| ())));
+            let state = CommandMessage::root(Command::Fixture(FixtureCommand::State), None);
+            assert!(old(runtime.execute_command(state).await.map(|_| ())));
+            let host = runtime.host().await.unwrap();
+            assert_eq!(host.version(), Version::new(0, 2, 5));
+            assert!(old(host.fixtures().await.map(|_| ())));
         }
     }
 }
