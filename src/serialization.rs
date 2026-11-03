@@ -183,7 +183,7 @@ mod tests {
         let (mut boxed, mut list) = ([0; 64], [0; 64]);
         let boxed = postcard::to_slice(&event, &mut boxed).unwrap();
         let list = postcard::to_slice(&networks, &mut list).unwrap();
-        assert_eq!(boxed[0], 1);
+        assert_eq!(boxed[0], 2);
         assert_eq!(&boxed[1..], &*list);
     }
 

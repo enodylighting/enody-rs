@@ -266,8 +266,9 @@ For application code, the lower-level methods are:
 
 - `RemoteHost::wifi_scan()`
 - `RemoteHost::wifi_join(ssid, password)`
-- `RemoteHost::network_scan(filters)`
-- `RemoteHost::network_join(network, credentials)`
+- `RemoteHost::network_interfaces()`
+- `RemoteHost::network_scan(interface, filters)`
+- `RemoteHost::network_join(interface, network, credentials)`
 - `RemoteRuntime::generate_token()`
 
 Host-side CLI tokens are stored in `tokens.json` under the first available base
