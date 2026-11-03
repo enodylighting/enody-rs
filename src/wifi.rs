@@ -91,7 +91,7 @@ mod remote {
     use super::*;
     use crate::{
         environment::{DiscoveryEnvironment, Environment, EnvironmentRuntimeEvent},
-        message::{Event, Message, RuntimeEvent, Token},
+        message::{Event, Message, RuntimeEvent, Token, TokenEvent},
         runtime::remote::{RemoteRuntime, RemoteRuntimeConnection},
         Identifier,
     };
@@ -1116,14 +1116,14 @@ mod remote {
             };
 
             match event.event {
-                Event::Runtime(RuntimeEvent::TokenGenerateApproval(method)) => {
+                Event::Runtime(RuntimeEvent::Token(TokenEvent::GenerateApproval(method))) => {
                     log::debug!(
                         "WiFi token generation pairing received approval instruction: {}",
                         method.as_str()
                     );
                     on_approval(method.as_str());
                 }
-                Event::Runtime(RuntimeEvent::TokenGenerated(token)) => {
+                Event::Runtime(RuntimeEvent::Token(TokenEvent::Generated(token))) => {
                     log::debug!(
                         "WiFi token generation pairing received generated token for host {}",
                         token.host_id

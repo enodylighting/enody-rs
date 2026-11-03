@@ -289,7 +289,7 @@ The CLI flow is `enody wifi-generate-token`:
 3. Call
    `WifiConnection::generate_token_from_discovered_device_with_approval(...)`.
 4. Show each approval instruction received by the callback to the user.
-5. When the product approves, the SDK receives `RuntimeEvent::TokenGenerated`.
+5. When the product approves, the SDK receives `TokenEvent::Generated`.
 6. The CLI verifies the token by opening a normal authenticated WiFi runtime and
    calling `runtime.host()`.
 7. The token is saved locally with `token_store::TokenStore`.
