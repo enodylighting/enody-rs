@@ -92,9 +92,10 @@ pub mod remote {
     struct RemoteRuntimeInner {
         connection: Arc<dyn RemoteRuntimeConnection>,
         pending_commands: AsyncMutex<Vec<CommandResponseRegistration>>,
-        /// Channel for messages that aren't command responses (e.g., unsolicited events)
-        message_tx: tokio::sync::mpsc::Sender<Message>,
-        message_rx: AsyncMutex<tokio::sync::mpsc::Receiver<Message>>,
+        /// Channel for messages that aren't command responses (e.g., unsolicited
+        /// events), and the error that ended each connection.
+        message_tx: tokio::sync::mpsc::Sender<Result<Message, crate::Error>>,
+        message_rx: AsyncMutex<tokio::sync::mpsc::Receiver<Result<Message, crate::Error>>>,
         /// Whether to log incoming Log events using the log crate
         logging_enabled: AtomicBool,
         dispatch_task: AsyncMutex<Option<JoinHandle<()>>>,
@@ -180,7 +181,7 @@ pub mod remote {
                 }
             }
 
-            match inner.message_tx.try_send(message) {
+            match inner.message_tx.try_send(Ok(message)) {
                 Ok(_) => true,
                 Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                     log::trace!("Unmatched message channel full, dropping message");
@@ -203,6 +204,7 @@ pub mod remote {
                     Ok(msg) => msg,
                     Err(e) => {
                         log::trace!("Message dispatch task ending: {:?}", e);
+                        let _ = inner.message_tx.try_send(Err(e));
                         break;
                     }
                 };
@@ -241,6 +243,11 @@ pub mod remote {
 
         /// Establish a connection to the remote runtime.
         pub async fn connect(&self) -> Result<(), crate::Error> {
+            // Drain any messages left from connection reuse.
+            if let Ok(mut rx) = self.inner.message_rx.try_lock() {
+                while rx.try_recv().is_ok() {}
+            }
+
             self.inner.connection.connect().await?;
             Self::ensure_dispatch_task(&self.inner).await;
             Ok(())
@@ -249,6 +256,7 @@ pub mod remote {
         /// Close the connection to the remote runtime.
         pub async fn disconnect(&self) -> Result<(), crate::Error> {
             Self::stop_dispatch_task(&self.inner).await;
+            let _ = self.inner.message_tx.try_send(Err(crate::Error::Canceled));
             self.inner.connection.disconnect().await
         }
 
@@ -385,13 +393,13 @@ pub mod remote {
         }
 
         /// Receive the next unmatched message from the remote runtime.
-        /// This returns messages that weren't matched as command responses.
+        /// This returns messages that weren't matched as command responses,
+        /// such as the events a subscription pushes. When the connection ends
+        /// it returns the error that ended it, or `Canceled` after
+        /// [`Self::disconnect`].
         pub async fn next_message(&self) -> Result<Message, crate::Error> {
             let mut rx = self.inner.message_rx.lock().await;
-            match rx.recv().await {
-                Some(message) => Ok(message),
-                None => Err(crate::Error::Busy),
-            }
+            rx.recv().await.unwrap_or(Err(crate::Error::Busy))
         }
 
         /// Create a RemoteHost by querying the device for its host information.
