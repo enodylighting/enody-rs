@@ -315,15 +315,19 @@ pub enum HostFixtureEvent {
 /// Commands for a host's networking.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum NetworkCommand {
-    /// Scan networks matching the supplied filters.
-    Scan(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
-    /// Join a network with credentials.
-    Join(Network, NetworkCredentials),
+    /// Commands for the interfaces the host reaches networks through.
+    Interface(NetworkInterfaceCommand),
+    /// Scan networks matching the supplied filters through an interface.
+    Scan(NetworkInterface, Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
+    /// Join a network with credentials through an interface.
+    Join(NetworkInterface, Network, NetworkCredentials),
 }
 
 /// Responses about a host's networking.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum NetworkEvent {
+    /// Responses about the host's network interfaces.
+    Interface(NetworkInterfaceEvent),
     /// Network scan started.
     ScanStart(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
     /// Network scan completed. Boxed so the rare large result does not size every queued event.
@@ -332,6 +336,40 @@ pub enum NetworkEvent {
     JoinStart(Network),
     /// Network join completed.
     JoinComplete(Network),
+}
+
+/// Commands for the interfaces a host reaches networks through.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum NetworkInterfaceCommand {
+    /// Request the number of interfaces.
+    Count,
+    /// Request metadata for the interface at the given index.
+    Info(u32),
+}
+
+/// Responses about the interfaces a host reaches networks through.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum NetworkInterfaceEvent {
+    /// Interface count response.
+    Count(u32),
+    /// Interface metadata response.
+    Info(NetworkInterfaceInfo),
+}
+
+/// A kind of link a host reaches networks through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum NetworkInterface {
+    /// USB, to the computer the host is plugged into.
+    Usb,
+    /// WiFi.
+    Wifi,
+}
+
+/// Metadata describing a network interface.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct NetworkInterfaceInfo {
+    /// What kind of interface this is.
+    pub interface: NetworkInterface,
 }
 
 /// Metadata describing a product host.

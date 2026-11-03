@@ -30,7 +30,8 @@ pub mod remote {
         message::{
             Command, CommandMessage, Event, FixtureInfo, HostCommand, HostEvent,
             HostFixtureCommand, HostFixtureEvent, HostInfo, Network, NetworkCommand,
-            NetworkCredentials, NetworkEvent, Version, WifiCredentials, WifiNetwork,
+            NetworkCredentials, NetworkEvent, NetworkInterface, NetworkInterfaceCommand,
+            NetworkInterfaceEvent, NetworkInterfaceInfo, Version, WifiCredentials, WifiNetwork,
             NETWORK_SCAN_FILTER_MAX_LEN, NETWORK_SCAN_RESULT_MAX_LEN,
         },
         runtime::remote::RemoteRuntime,
@@ -130,14 +131,51 @@ pub mod remote {
             Ok(fixtures)
         }
 
-        /// Scan networks matching the provided filters.
+        /// The interfaces this host reaches networks through.
+        pub async fn network_interfaces(&self) -> Result<Vec<NetworkInterfaceInfo>, crate::Error> {
+            let count = match self
+                .network_interface(NetworkInterfaceCommand::Count)
+                .await?
+            {
+                NetworkInterfaceEvent::Count(count) => count,
+                _ => return Err(crate::Error::UnexpectedResponse),
+            };
+            let mut interfaces = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                match self
+                    .network_interface(NetworkInterfaceCommand::Info(index))
+                    .await?
+                {
+                    NetworkInterfaceEvent::Info(info) => interfaces.push(info),
+                    _ => return Err(crate::Error::UnexpectedResponse),
+                }
+            }
+            Ok(interfaces)
+        }
+
+        async fn network_interface(
+            &self,
+            command: NetworkInterfaceCommand,
+        ) -> Result<NetworkInterfaceEvent, crate::Error> {
+            let command = Command::Host(HostCommand::Network(NetworkCommand::Interface(command)));
+            let command_message = CommandMessage::root(command, Some(self.identifier()));
+            match self.remote.execute_command(command_message).await?.event {
+                Event::Host(HostEvent::Network(NetworkEvent::Interface(event))) => Ok(event),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        /// Scan networks matching the provided filters through `interface`.
         ///
         /// The result list is bounded by [`NETWORK_SCAN_RESULT_MAX_LEN`].
         pub async fn network_scan(
             &self,
+            interface: NetworkInterface,
             filters: HVec<Network, NETWORK_SCAN_FILTER_MAX_LEN>,
         ) -> Result<HVec<Network, NETWORK_SCAN_RESULT_MAX_LEN>, crate::Error> {
-            let command = Command::Host(HostCommand::Network(NetworkCommand::Scan(filters)));
+            let command = Command::Host(HostCommand::Network(NetworkCommand::Scan(
+                interface, filters,
+            )));
             let message = self
                 .remote
                 .execute_command_with_timeout_until(
@@ -159,16 +197,18 @@ pub mod remote {
             }
         }
 
-        /// Join a network using the provided credentials.
+        /// Join a network through `interface` using the provided credentials.
         ///
         /// This sends credentials to the product over the current trusted
         /// runtime connection and waits for network join completion.
         pub async fn network_join(
             &self,
+            interface: NetworkInterface,
             network: Network,
             credentials: NetworkCredentials,
         ) -> Result<(), crate::Error> {
             let command = Command::Host(HostCommand::Network(NetworkCommand::Join(
+                interface,
                 network,
                 credentials,
             )));
@@ -199,7 +239,7 @@ pub mod remote {
             filters
                 .push(Network::Wifi(WifiNetwork::default()))
                 .map_err(|_| crate::Error::Argument)?;
-            self.network_scan(filters).await
+            self.network_scan(NetworkInterface::Wifi, filters).await
         }
 
         /// Join a WiFi network by SSID and password.
@@ -217,7 +257,8 @@ pub mod remote {
                     heapless::String::try_from(password).map_err(|_| crate::Error::Argument)?,
                 ))
             };
-            self.network_join(network, credentials).await
+            self.network_join(NetworkInterface::Wifi, network, credentials)
+                .await
         }
     }
 }
