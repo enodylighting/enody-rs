@@ -28,9 +28,10 @@ pub mod remote {
     use crate::{
         fixture::remote::RemoteFixture,
         message::{
-            Command, CommandMessage, Event, FixtureInfo, HostCommand, HostEvent, HostInfo, Network,
-            NetworkCredentials, Version, WifiCredentials, WifiNetwork, NETWORK_SCAN_FILTER_MAX_LEN,
-            NETWORK_SCAN_RESULT_MAX_LEN,
+            Command, CommandMessage, Event, FixtureInfo, HostCommand, HostEvent,
+            HostFixtureCommand, HostFixtureEvent, HostInfo, Network, NetworkCommand,
+            NetworkCredentials, NetworkEvent, Version, WifiCredentials, WifiNetwork,
+            NETWORK_SCAN_FILTER_MAX_LEN, NETWORK_SCAN_RESULT_MAX_LEN,
         },
         runtime::remote::RemoteRuntime,
         Identifier,
@@ -91,26 +92,26 @@ pub mod remote {
 
         /// Fetch the number of fixtures from the remote device.
         async fn fixture_count(&self) -> Result<u32, crate::Error> {
-            let command = Command::Host(HostCommand::FixtureCount);
+            let command = Command::Host(HostCommand::Fixture(HostFixtureCommand::Count));
             let command_message = CommandMessage::root(command, Some(self.identifier()));
 
             let event_message = self.remote.execute_command(command_message).await?;
 
             match event_message.event {
-                Event::Host(HostEvent::FixtureCount(count)) => Ok(count),
+                Event::Host(HostEvent::Fixture(HostFixtureEvent::Count(count))) => Ok(count),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
 
         /// Fetch information about a specific fixture by index.
         async fn fixture_info(&self, index: u32) -> Result<FixtureInfo, crate::Error> {
-            let command = Command::Host(HostCommand::FixtureInfo(index));
+            let command = Command::Host(HostCommand::Fixture(HostFixtureCommand::Info(index)));
             let command_message = CommandMessage::root(command, Some(self.identifier()));
 
             let event_message = self.remote.execute_command(command_message).await?;
 
             match event_message.event {
-                Event::Host(HostEvent::FixtureInfo(info)) => Ok(info),
+                Event::Host(HostEvent::Fixture(HostFixtureEvent::Info(info))) => Ok(info),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
@@ -136,7 +137,7 @@ pub mod remote {
             &self,
             filters: HVec<Network, NETWORK_SCAN_FILTER_MAX_LEN>,
         ) -> Result<HVec<Network, NETWORK_SCAN_RESULT_MAX_LEN>, crate::Error> {
-            let command = Command::Host(HostCommand::NetworkScan(filters));
+            let command = Command::Host(HostCommand::Network(NetworkCommand::Scan(filters)));
             let message = self
                 .remote
                 .execute_command_with_timeout_until(
@@ -145,13 +146,15 @@ pub mod remote {
                     |message| {
                         matches!(
                             message.event,
-                            Event::Host(HostEvent::NetworkScanComplete(_))
+                            Event::Host(HostEvent::Network(NetworkEvent::ScanComplete(_)))
                         )
                     },
                 )
                 .await?;
             match message.event {
-                Event::Host(HostEvent::NetworkScanComplete(results)) => Ok(*results),
+                Event::Host(HostEvent::Network(NetworkEvent::ScanComplete(results))) => {
+                    Ok(*results)
+                }
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }
@@ -165,7 +168,10 @@ pub mod remote {
             network: Network,
             credentials: NetworkCredentials,
         ) -> Result<(), crate::Error> {
-            let command = Command::Host(HostCommand::NetworkJoin(network, credentials));
+            let command = Command::Host(HostCommand::Network(NetworkCommand::Join(
+                network,
+                credentials,
+            )));
             let message = self
                 .remote
                 .execute_command_with_timeout_until(
@@ -174,13 +180,13 @@ pub mod remote {
                     |message| {
                         matches!(
                             message.event,
-                            Event::Host(HostEvent::NetworkJoinComplete(_))
+                            Event::Host(HostEvent::Network(NetworkEvent::JoinComplete(_)))
                         )
                     },
                 )
                 .await?;
             match message.event {
-                Event::Host(HostEvent::NetworkJoinComplete(_)) => Ok(()),
+                Event::Host(HostEvent::Network(NetworkEvent::JoinComplete(_))) => Ok(()),
                 _ => Err(crate::Error::UnexpectedResponse),
             }
         }

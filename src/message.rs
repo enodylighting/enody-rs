@@ -277,14 +277,10 @@ pub const NETWORK_SCAN_RESULT_MAX_LEN: usize = 16;
 pub enum HostCommand {
     /// Request host metadata.
     Info,
-    /// Request the number of fixtures.
-    FixtureCount,
-    /// Request metadata for the fixture at the given index.
-    FixtureInfo(u32),
-    /// Scan networks matching the supplied filters.
-    NetworkScan(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
-    /// Join a network with credentials.
-    NetworkJoin(Network, NetworkCredentials),
+    /// Fixture commands.
+    Fixture(HostFixtureCommand),
+    /// Networking commands.
+    Network(NetworkCommand),
 }
 
 /// Events emitted by a host.
@@ -292,18 +288,50 @@ pub enum HostCommand {
 pub enum HostEvent {
     /// Host metadata response.
     Info(HostInfo),
+    /// Fixture responses.
+    Fixture(HostFixtureEvent),
+    /// Networking responses.
+    Network(NetworkEvent),
+}
+
+/// Commands for the fixtures a host owns.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum HostFixtureCommand {
+    /// Request the number of fixtures.
+    Count,
+    /// Request metadata for the fixture at the given index.
+    Info(u32),
+}
+
+/// Responses about the fixtures a host owns.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum HostFixtureEvent {
     /// Fixture count response.
-    FixtureCount(u32),
+    Count(u32),
     /// Fixture metadata response.
-    FixtureInfo(FixtureInfo),
+    Info(FixtureInfo),
+}
+
+/// Commands for a host's networking.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum NetworkCommand {
+    /// Scan networks matching the supplied filters.
+    Scan(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
+    /// Join a network with credentials.
+    Join(Network, NetworkCredentials),
+}
+
+/// Responses about a host's networking.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum NetworkEvent {
     /// Network scan started.
-    NetworkScanStart(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
+    ScanStart(Vec<Network, NETWORK_SCAN_FILTER_MAX_LEN>),
     /// Network scan completed. Boxed so the rare large result does not size every queued event.
-    NetworkScanComplete(Box<Vec<Network, NETWORK_SCAN_RESULT_MAX_LEN>>),
+    ScanComplete(Box<Vec<Network, NETWORK_SCAN_RESULT_MAX_LEN>>),
     /// Network join started.
-    NetworkJoinStart(Network),
+    JoinStart(Network),
     /// Network join completed.
-    NetworkJoinComplete(Network),
+    JoinComplete(Network),
 }
 
 /// Metadata describing a product host.

@@ -77,7 +77,7 @@ fixtures, sources, and emitters around without parent lifetimes.
 Remote traversal is count-then-index based:
 
 - `RemoteRuntime::host()` queries `HostCommand::Info`.
-- `RemoteHost::fixtures()` queries `FixtureCount`, then `FixtureInfo(index)`.
+- `RemoteHost::fixtures()` queries `HostFixtureCommand::Count`, then `Info(index)`.
 - `RemoteFixture::sources()` queries `SourceCount`, then `SourceInfo(index)`.
 - `RemoteSource::emitters()` queries `EmitterCount`, then
   `EmitterInfo(index)`.
