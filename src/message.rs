@@ -465,6 +465,9 @@ pub enum FixtureEvent {
     /// Responses about the fixture's sources.
     Source(FixtureSourceEvent),
     /// Fixture state response.
+    ///
+    /// Subscribers are pushed the state the fixture shows: each new one at
+    /// once, and periodically while it changes.
     State(FixtureState),
     /// Transition start response.
     ///
