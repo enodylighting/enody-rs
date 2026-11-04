@@ -163,6 +163,27 @@ pub mod remote {
             }
         }
 
+        /// Start a source transition and return the state it starts from,
+        /// without waiting for its end.
+        ///
+        /// A later display or transition takes over from wherever this one
+        /// has reached. Its [`SourceEvent::TransitionEnd`] then arrives
+        /// through [`RemoteRuntime::next_message`].
+        pub async fn start_transition(
+            &self,
+            transition: Transition<SourceState>,
+        ) -> Result<SourceState, crate::Error> {
+            let command = Command::Source(SourceCommand::Transition(transition));
+            let command_message = CommandMessage::root(command, Some(self.identifier()));
+
+            let event_message = self.remote.execute_command(command_message).await?;
+
+            match event_message.event {
+                Event::Source(SourceEvent::TransitionStart(state, _)) => Ok(state),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
         /// Fetch information about a specific emitter by index.
         async fn emitter_info(&self, index: u32) -> Result<EmitterInfo, crate::Error> {
             let command =
