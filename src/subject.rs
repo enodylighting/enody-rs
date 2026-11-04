@@ -1,11 +1,13 @@
-//! Event subjects and the filters subscriptions are made of.
+//! Event and command subjects, and the filters subscriptions are made of.
 //!
 //! Every event has a subject: dot-separated tokens under `dev.enody.event`,
 //! one level per enum it sits in, such as `dev.enody.event.host.fixture.count`.
 //! A token is lowercase words joined by hyphens. Each enum's subject is a node
 //! below the subject of the enum holding it, and each event adds its own, so a
-//! level names only its own token. A filter is a subject pattern in the NATS
-//! style: `*` stands for any one token and a final `>` for one or more.
+//! level names only its own token. Commands have subjects the same way, under
+//! `dev.enody.command`, but no runtime pushes them, so no subscription takes
+//! one yet. A filter is a subject pattern in the NATS style: `*` stands for any
+//! one token and a final `>` for one or more.
 //!
 //! ```
 //! use enody::message::{Configuration, FixtureEvent, FixtureState, Flux};
@@ -23,10 +25,14 @@ use heapless::String;
 use serde::{Deserialize, Serialize};
 
 use crate::message::{
-    EmitterEvent, EnvironmentEvent, EnvironmentFixtureEvent, EnvironmentRuntimeEvent, Event,
-    FixtureEvent, FixtureSourceEvent, HostEvent, HostFixtureEvent, NetworkEvent,
-    NetworkInterfaceEvent, RuntimeEnvironmentEvent, RuntimeEvent, SettingEvent, SourceEmitterEvent,
-    SourceEvent, SpectralDataEvent, TokenEvent,
+    Command, EmitterCommand, EmitterEvent, EnvironmentCommand, EnvironmentEvent,
+    EnvironmentFixtureCommand, EnvironmentFixtureEvent, EnvironmentRuntimeCommand,
+    EnvironmentRuntimeEvent, Event, FixtureCommand, FixtureEvent, FixtureSourceCommand,
+    FixtureSourceEvent, HostCommand, HostEvent, HostFixtureCommand, HostFixtureEvent,
+    NetworkCommand, NetworkEvent, NetworkInterfaceCommand, NetworkInterfaceEvent, RuntimeCommand,
+    RuntimeEnvironmentCommand, RuntimeEnvironmentEvent, RuntimeEvent, SettingCommand, SettingEvent,
+    SourceCommand, SourceEmitterCommand, SourceEmitterEvent, SourceEvent, SpectralDataCommand,
+    SpectralDataEvent, TokenCommand, TokenEvent,
 };
 
 /// Longest subject pattern a filter carries.
@@ -114,16 +120,16 @@ fn subject_matches(pattern: &str, subject: &str) -> bool {
     }
 }
 
-/// An event type whose values each carry a subject.
+/// An event or command type whose values each carry a subject.
 pub trait Subscribable {
-    /// The subject every event of this type sits under, a node below the
+    /// The subject every value of this type sits under, a node below the
     /// subject of the enum holding this one.
     const SUBJECT: Subject;
 
-    /// This event's subject.
+    /// This value's subject.
     fn subject(&self) -> Subject;
 
-    /// A filter for every event of this type.
+    /// A filter for every value of this type.
     fn filter() -> Filter {
         Self::SUBJECT.all()
     }
@@ -361,6 +367,230 @@ impl Subscribable for SpectralDataEvent {
     }
 }
 
+impl Subscribable for Command {
+    const SUBJECT: Subject = Subject {
+        parent: None,
+        node: "dev.enody.command",
+    };
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Internal => Self::SUBJECT.child("internal"),
+            Self::Host(command) => command.subject(),
+            Self::Runtime(command) => command.subject(),
+            Self::Environment(command) => command.subject(),
+            Self::Fixture(command) => command.subject(),
+            Self::Source(command) => command.subject(),
+            Self::Emitter(command) => command.subject(),
+        }
+    }
+}
+
+impl Subscribable for HostCommand {
+    const SUBJECT: Subject = Command::SUBJECT.child("host");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::Fixture(command) => command.subject(),
+            Self::Network(command) => command.subject(),
+        }
+    }
+}
+
+impl Subscribable for HostFixtureCommand {
+    const SUBJECT: Subject = HostCommand::SUBJECT.child("fixture");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for NetworkCommand {
+    const SUBJECT: Subject = HostCommand::SUBJECT.child("network");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Interface(command) => command.subject(),
+            Self::Scan(_, _) => Self::SUBJECT.child("scan"),
+            Self::Join(_, _, _) => Self::SUBJECT.child("join"),
+        }
+    }
+}
+
+impl Subscribable for NetworkInterfaceCommand {
+    const SUBJECT: Subject = NetworkCommand::SUBJECT.child("interface");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for RuntimeCommand {
+    const SUBJECT: Subject = Command::SUBJECT.child("runtime");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::Host => Self::SUBJECT.child("host"),
+            Self::Environment(command) => command.subject(),
+            Self::Setting(command) => command.subject(),
+            Self::Token(command) => command.subject(),
+        }
+    }
+}
+
+impl Subscribable for RuntimeEnvironmentCommand {
+    const SUBJECT: Subject = RuntimeCommand::SUBJECT.child("environment");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for SettingCommand {
+    const SUBJECT: Subject = RuntimeCommand::SUBJECT.child("setting");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Get(_) => Self::SUBJECT.child("get"),
+            Self::Set(_, _) => Self::SUBJECT.child("set"),
+            Self::Delete(_) => Self::SUBJECT.child("delete"),
+            Self::Reset => Self::SUBJECT.child("reset"),
+        }
+    }
+}
+
+impl Subscribable for TokenCommand {
+    const SUBJECT: Subject = RuntimeCommand::SUBJECT.child("token");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Generate => Self::SUBJECT.child("generate"),
+            Self::Revoke(_) => Self::SUBJECT.child("revoke"),
+        }
+    }
+}
+
+impl Subscribable for EnvironmentCommand {
+    const SUBJECT: Subject = Command::SUBJECT.child("environment");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::Display(_, _) => Self::SUBJECT.child("display"),
+            Self::Runtime(command) => command.subject(),
+            Self::Fixture(command) => command.subject(),
+        }
+    }
+}
+
+impl Subscribable for EnvironmentRuntimeCommand {
+    const SUBJECT: Subject = EnvironmentCommand::SUBJECT.child("runtime");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for EnvironmentFixtureCommand {
+    const SUBJECT: Subject = EnvironmentCommand::SUBJECT.child("fixture");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for FixtureCommand {
+    const SUBJECT: Subject = Command::SUBJECT.child("fixture");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::Display(_, _) => Self::SUBJECT.child("display"),
+            Self::Source(command) => command.subject(),
+            Self::State => Self::SUBJECT.child("state"),
+            Self::Transition(_) => Self::SUBJECT.child("transition"),
+        }
+    }
+}
+
+impl Subscribable for FixtureSourceCommand {
+    const SUBJECT: Subject = FixtureCommand::SUBJECT.child("source");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for SourceCommand {
+    const SUBJECT: Subject = Command::SUBJECT.child("source");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::Display(_, _) => Self::SUBJECT.child("display"),
+            Self::Emitter(command) => command.subject(),
+            Self::State => Self::SUBJECT.child("state"),
+            Self::Transition(_) => Self::SUBJECT.child("transition"),
+        }
+    }
+}
+
+impl Subscribable for SourceEmitterCommand {
+    const SUBJECT: Subject = SourceCommand::SUBJECT.child("emitter");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Count => Self::SUBJECT.child("count"),
+            Self::Info(_) => Self::SUBJECT.child("info"),
+        }
+    }
+}
+
+impl Subscribable for EmitterCommand {
+    const SUBJECT: Subject = Command::SUBJECT.child("emitter");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::FluxSet(_) => Self::SUBJECT.child("flux-set"),
+            Self::SpectralData(command) => command.subject(),
+            Self::State => Self::SUBJECT.child("state"),
+        }
+    }
+}
+
+impl Subscribable for SpectralDataCommand {
+    const SUBJECT: Subject = EmitterCommand::SUBJECT.child("spectral-data");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Info => Self::SUBJECT.child("info"),
+            Self::Sample(_) => Self::SUBJECT.child("sample"),
+            Self::SampleBatch(_, _) => Self::SUBJECT.child("sample-batch"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,7 +614,7 @@ mod tests {
 
     #[test]
     fn every_enum_is_one_token_below_the_enum_holding_it() {
-        let nested: [(Subject, &[Subject]); 8] = [
+        let nested: [(Subject, &[Subject]); 16] = [
             (
                 Event::SUBJECT,
                 &[
@@ -419,6 +649,40 @@ mod tests {
             (FixtureEvent::SUBJECT, &[FixtureSourceEvent::SUBJECT]),
             (SourceEvent::SUBJECT, &[SourceEmitterEvent::SUBJECT]),
             (EmitterEvent::SUBJECT, &[SpectralDataEvent::SUBJECT]),
+            (
+                Command::SUBJECT,
+                &[
+                    HostCommand::SUBJECT,
+                    RuntimeCommand::SUBJECT,
+                    EnvironmentCommand::SUBJECT,
+                    FixtureCommand::SUBJECT,
+                    SourceCommand::SUBJECT,
+                    EmitterCommand::SUBJECT,
+                ],
+            ),
+            (
+                HostCommand::SUBJECT,
+                &[HostFixtureCommand::SUBJECT, NetworkCommand::SUBJECT],
+            ),
+            (
+                RuntimeCommand::SUBJECT,
+                &[
+                    RuntimeEnvironmentCommand::SUBJECT,
+                    SettingCommand::SUBJECT,
+                    TokenCommand::SUBJECT,
+                ],
+            ),
+            (NetworkCommand::SUBJECT, &[NetworkInterfaceCommand::SUBJECT]),
+            (
+                EnvironmentCommand::SUBJECT,
+                &[
+                    EnvironmentRuntimeCommand::SUBJECT,
+                    EnvironmentFixtureCommand::SUBJECT,
+                ],
+            ),
+            (FixtureCommand::SUBJECT, &[FixtureSourceCommand::SUBJECT]),
+            (SourceCommand::SUBJECT, &[SourceEmitterCommand::SUBJECT]),
+            (EmitterCommand::SUBJECT, &[SpectralDataCommand::SUBJECT]),
         ];
         let mut seen = alloc::vec::Vec::new();
         for (parent, subjects) in nested {
@@ -457,6 +721,33 @@ mod tests {
             let subject = event.subject();
             assert_eq!(subject.to_string(), spelled);
             assert!(token(subject.node) && subject.filter().matches(subject));
+            // `all()` adds two bytes, and the longest subject is here.
+            assert!(spelled.len() + 2 <= SUBJECT_MAX_LEN);
+        }
+    }
+
+    #[test]
+    fn commands_spell_out_their_subjects() {
+        let display =
+            FixtureCommand::Display(Configuration::Blackbody(2700.0), Flux::Relative(0.5));
+        let batch = EmitterCommand::SpectralData(SpectralDataCommand::SampleBatch(0, 1));
+        assert!(FixtureCommand::filter().matches(display.subject()));
+        let commands = [
+            (Command::Internal, "dev.enody.command.internal"),
+            (
+                Command::Fixture(display),
+                "dev.enody.command.fixture.display",
+            ),
+            (
+                Command::Emitter(batch),
+                "dev.enody.command.emitter.spectral-data.sample-batch",
+            ),
+        ];
+        for (command, spelled) in commands {
+            let subject = command.subject();
+            assert_eq!(subject.to_string(), spelled);
+            assert!(token(subject.node) && subject.filter().matches(subject));
+            assert!(!Event::filter().matches(subject));
             // `all()` adds two bytes, and the longest subject is here.
             assert!(spelled.len() + 2 <= SUBJECT_MAX_LEN);
         }
