@@ -772,6 +772,8 @@ pub enum RuntimeEvent {
     Token(TokenEvent),
     /// Responses about the subscriptions of the link.
     Subscription(SubscriptionEvent),
+    /// A gesture made on the runtime's device, pushed to subscribers.
+    Gesture(GestureEvent),
 }
 
 /// Metadata describing a runtime.
@@ -882,6 +884,18 @@ pub enum SubscriptionEvent {
     Remove(Filter),
     /// Clear response: nothing is held.
     Clear,
+}
+
+/// Gestures made on the device a runtime runs on. A hold is announced with the
+/// taps that start it and ends with `HoldEnd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum GestureEvent {
+    /// This many taps in a row.
+    Tap(u8),
+    /// This many taps in a row, the last held.
+    Hold(u8),
+    /// The end of a hold.
+    HoldEnd,
 }
 
 /// Log output emitted by a remote runtime.

@@ -28,7 +28,7 @@ use crate::message::{
     Command, EmitterCommand, EmitterEvent, EnvironmentCommand, EnvironmentEvent,
     EnvironmentFixtureCommand, EnvironmentFixtureEvent, EnvironmentRuntimeCommand,
     EnvironmentRuntimeEvent, Event, FixtureCommand, FixtureEvent, FixtureSourceCommand,
-    FixtureSourceEvent, HostCommand, HostEvent, HostFixtureCommand, HostFixtureEvent,
+    FixtureSourceEvent, GestureEvent, HostCommand, HostEvent, HostFixtureCommand, HostFixtureEvent,
     NetworkCommand, NetworkEvent, NetworkInterfaceCommand, NetworkInterfaceEvent, RuntimeCommand,
     RuntimeEnvironmentCommand, RuntimeEnvironmentEvent, RuntimeEvent, SettingCommand, SettingEvent,
     SourceCommand, SourceEmitterCommand, SourceEmitterEvent, SourceEvent, SpectralDataCommand,
@@ -215,6 +215,7 @@ impl Subscribable for RuntimeEvent {
             Self::Setting(event) => event.subject(),
             Self::Token(event) => event.subject(),
             Self::Subscription(event) => event.subject(),
+            Self::Gesture(event) => event.subject(),
         }
     }
 }
@@ -266,6 +267,18 @@ impl Subscribable for SubscriptionEvent {
             Self::Add(_) => Self::SUBJECT.child("add"),
             Self::Remove(_) => Self::SUBJECT.child("remove"),
             Self::Clear => Self::SUBJECT.child("clear"),
+        }
+    }
+}
+
+impl Subscribable for GestureEvent {
+    const SUBJECT: Subject = RuntimeEvent::SUBJECT.child("gesture");
+
+    fn subject(&self) -> Subject {
+        match self {
+            Self::Tap(_) => Self::SUBJECT.child("tap"),
+            Self::Hold(_) => Self::SUBJECT.child("hold"),
+            Self::HoldEnd => Self::SUBJECT.child("hold-end"),
         }
     }
 }
@@ -667,6 +680,7 @@ mod tests {
                     SettingEvent::SUBJECT,
                     TokenEvent::SUBJECT,
                     SubscriptionEvent::SUBJECT,
+                    GestureEvent::SUBJECT,
                 ],
             ),
             (NetworkEvent::SUBJECT, &[NetworkInterfaceEvent::SUBJECT]),
@@ -733,12 +747,15 @@ mod tests {
         let samples =
             EmitterEvent::SpectralData(SpectralDataEvent::SampleBatch(heapless::Vec::new()));
         let start = RuntimeEvent::Token(TokenEvent::GenerateStart);
+        let hold = RuntimeEvent::Gesture(GestureEvent::Hold(2));
         assert!(HostEvent::filter().matches(count.subject()));
         assert!(TokenEvent::filter().matches(start.subject()));
+        assert!(GestureEvent::filter().matches(hold.subject()));
         let events = [
             (Event::Internal, "dev.enody.event.internal"),
             (Event::Error(crate::Error::Busy), "dev.enody.event.error"),
             (state(), "dev.enody.event.fixture.state"),
+            (Event::Runtime(hold), "dev.enody.event.runtime.gesture.hold"),
             (count, "dev.enody.event.host.fixture.count"),
             (
                 Event::Runtime(start),
