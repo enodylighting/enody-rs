@@ -311,6 +311,12 @@ At the protocol level, pairing uses an unauthenticated Noise session:
 4. The SDK reads encrypted pairing messages until it receives either an
    approval instruction, a generated token, an error, or a timeout.
 
+A product holds a fixed number of tokens. With every slot taken, generation
+fails with `Error::TokenLimit`, and over WiFi the product answers that before
+it asks for approval. `TokenCommand::Revoke(key_id)` and
+`TokenCommand::RevokeAll` free slots; like generation, they need a trusted
+connection such as USB.
+
 Use the `*_with_approval` APIs so your app can display the product-provided
 physical approval instruction. Do not hard-code a gesture or approval text in a
 third-party app; the instruction comes from the product.

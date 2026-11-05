@@ -713,7 +713,8 @@ mod remote {
         /// The device will ask for physical approval before issuing the token.
         /// `on_approval` is called when the device sends its approval
         /// instruction, usually so a UI can show the user what gesture to
-        /// perform.
+        /// perform. A device with every token slot taken fails with
+        /// [`crate::Error::TokenLimit`] instead of asking.
         pub async fn generate_token_from_endpoint_with_approval<F>(
             endpoint: impl Into<String>,
             on_approval: F,
@@ -727,7 +728,8 @@ mod remote {
         /// Generate a new WiFi token for a discovered device.
         ///
         /// Fails with [`crate::Error::Outdated`] when the device advertises
-        /// firmware older than [`FIRMWARE_VERSION_MIN`].
+        /// firmware older than [`FIRMWARE_VERSION_MIN`], and with
+        /// [`crate::Error::TokenLimit`] when every token slot on it is taken.
         pub async fn generate_token_from_discovered_device_with_approval<F>(
             device: &WifiDiscoveredDevice,
             on_approval: F,

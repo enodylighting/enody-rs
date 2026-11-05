@@ -190,4 +190,7 @@ pub enum Error {
     /// [`message::FIRMWARE_VERSION_MIN`], the version it reports. Update it
     /// over USB.
     Outdated(message::Version),
+    /// The host holds as many WiFi authentication tokens as it can. Revoke
+    /// tokens over USB before generating another.
+    TokenLimit,
 }
