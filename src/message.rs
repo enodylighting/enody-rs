@@ -839,6 +839,8 @@ pub enum TokenCommand {
     Generate,
     /// Revoke a WiFi authentication token.
     Revoke(TokenKeyId),
+    /// Revoke every WiFi authentication token.
+    RevokeAll,
 }
 
 /// Responses about WiFi authentication tokens.
@@ -852,6 +854,8 @@ pub enum TokenEvent {
     Generated(Token),
     /// Token revocation completed.
     Revoked(TokenKeyId),
+    /// Revocation of every token completed.
+    RevokedAll,
 }
 
 /// Commands for the subscriptions of the link a command arrives on. Events
