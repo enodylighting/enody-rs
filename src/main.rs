@@ -261,8 +261,12 @@ async fn main() -> Result<(), enody::Error> {
         .init();
 
     let result = run(EnodyCLI::parse()).await;
-    if let Err(enody::Error::Outdated(version)) = &result {
-        eprintln!("This device's {}", outdated(version));
+    match &result {
+        Err(enody::Error::Outdated(version)) => eprintln!("This device's {}", outdated(version)),
+        Err(enody::Error::TokenLimit) => {
+            eprintln!("This device's WiFi token slots are all taken; revoke some over USB.")
+        }
+        _ => {}
     }
     result
 }

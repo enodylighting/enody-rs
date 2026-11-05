@@ -531,6 +531,8 @@ pub mod remote {
         /// Generate and return a new WiFi authentication token.
         ///
         /// This is intended for use over a trusted connection, such as USB.
+        /// Fails with [`crate::Error::TokenLimit`] when every token slot on
+        /// the host is taken.
         pub async fn generate_token(&self) -> Result<Token, crate::Error> {
             let command = Command::Runtime(RuntimeCommand::Token(TokenCommand::Generate));
             let message = self
