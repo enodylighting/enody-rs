@@ -368,6 +368,8 @@ pub enum NetworkInterface {
     Usb,
     /// WiFi.
     Wifi,
+    /// Bluetooth LE, the setup link a host offers in its setup window.
+    Bluetooth,
 }
 
 /// Metadata describing a network interface.
