@@ -104,6 +104,8 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
 
+/// Bluetooth LE setup service and advertisement.
+pub mod ble;
 /// Emitter traits and remote emitter handles.
 pub mod emitter;
 #[cfg(feature = "remote")]
