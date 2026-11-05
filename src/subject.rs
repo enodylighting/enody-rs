@@ -253,6 +253,7 @@ impl Subscribable for TokenEvent {
             Self::GenerateApproval(_) => Self::SUBJECT.child("generate-approval"),
             Self::Generated(_) => Self::SUBJECT.child("generated"),
             Self::Revoked(_) => Self::SUBJECT.child("revoked"),
+            Self::RevokedAll => Self::SUBJECT.child("revoked-all"),
         }
     }
 }
@@ -506,6 +507,7 @@ impl Subscribable for TokenCommand {
         match self {
             Self::Generate => Self::SUBJECT.child("generate"),
             Self::Revoke(_) => Self::SUBJECT.child("revoke"),
+            Self::RevokeAll => Self::SUBJECT.child("revoke-all"),
         }
     }
 }
