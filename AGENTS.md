@@ -321,6 +321,17 @@ Use the `*_with_approval` APIs so your app can display the product-provided
 physical approval instruction. Do not hard-code a gesture or approval text in a
 third-party app; the instruction comes from the product.
 
+## Firmware Updates
+
+`update::UpdateTarget` flashes a product through its ROM bootloader over USB.
+It needs nothing from the firmware, so it also recovers a product whose image
+does not run, and it is how a product leaves firmware older than
+`FIRMWARE_VERSION_MIN`. Asked for a later version, such a product takes
+`FIRMWARE_VERSION_MIN` first, since only that version moves the older
+firmware's settings. After each version it writes from the manifest, the
+product has to come back over USB running that version before anything else is
+written.
+
 ## CLI Discovery Behavior
 
 The `enody` CLI discovers USB runtimes first unless `ENODY_DISABLE_USB` is set.
