@@ -25,6 +25,19 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRMWARE_FLASH_OFFSET: u32 = 0x0002_0000;
 const FIRMWARE_BASE_URL: &str = "https://firmware.enody.lighting";
 
+/// EP01's flash.
+const FLASH_SIZE: u32 = 8 * 1024 * 1024;
+
+/// `SPI_SET_PARAMS` for [`FLASH_SIZE`]. espflash sends the size only after it
+/// detects the flash, which Secure Download Mode forbids, so there the ESP32-C6
+/// ROM keeps its built-in 2 MiB. It then refuses `FLASH_BEGIN` for a region
+/// that ends past 2 MiB with status `0x0106`, before it erases anything.
+fn rom_flash_size() -> espflash::command::Command<'static> {
+    espflash::command::Command::SpiSetParams {
+        spi_params: espflash::flasher::SpiSetParams::default(FLASH_SIZE),
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct FirmwarePayload {
     offset: u32,
@@ -283,6 +296,16 @@ impl UpdateTarget {
                     ))
                 },
             )?;
+        if flasher.secure_download_mode() {
+            flasher
+                .connection()
+                .command(rom_flash_size())
+                .map_err(|e| {
+                    Error::Debug(format!(
+                        "The ROM did not take the flash size; nothing was written: {e:?}"
+                    ))
+                })?;
+        }
 
         let mut progress = EspflashProgress::default();
 
@@ -731,4 +754,18 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
     println!("Update verified.");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rom_hears_eight_mebibytes() {
+        let mut frame = Vec::new();
+        rom_flash_size().write(&mut frame).unwrap();
+        // The ROM takes SPI_SET_PARAMS only with a 24-byte payload, total size second.
+        assert_eq!(frame[..4], [0, 0x0b, 24, 0]);
+        assert_eq!(frame[12..16], 0x0080_0000u32.to_le_bytes());
+    }
 }
