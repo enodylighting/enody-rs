@@ -58,11 +58,19 @@ impl FirmwareVersion {
     pub fn version(&self) -> &str {
         &self.version
     }
+
+    /// The version a host reports once it runs this entry's payloads.
+    fn parsed(&self) -> Result<Version, Error> {
+        let version = &self.version;
+        version
+            .parse()
+            .map_err(|_| Error::Debug(format!("Version {version} is not major.minor.patch")))
+    }
 }
 
 enum ResolvedFirmware {
     LocalFile(PathBuf),
-    Payloads(Vec<(u32, Vec<u8>)>),
+    Payloads(Version, Vec<(u32, Vec<u8>)>),
 }
 
 /// Device selected for firmware update: any ESP USB Serial/JTAG host.
@@ -374,24 +382,42 @@ impl UpdateTarget {
             .any(|fv| fv.version.parse::<Version>().is_ok_and(|v| v > *current)))
     }
 
-    /// Downloads, flashes, and verifies a specific firmware version.
+    /// Downloads, flashes, and verifies a specific firmware version: the host
+    /// must come back running it.
     pub async fn update_device(&self, version: &str) -> Result<(), Error> {
         let versions = fetch_firmware_manifest(&self.info.identifier).await?;
         let selected = versions
             .iter()
             .find(|fv| fv.version == version)
             .ok_or_else(|| Error::Debug(format!("Version {} not found", version)))?;
+        let version = selected.parsed()?;
         let payloads = download_firmware_payloads(&self.info.identifier, selected).await?;
-        self.flash_payloads(&payloads)?;
-        self.verify_updated_host().await
+        self.install(&version, &payloads).await
+    }
+
+    /// Writes `payloads`, then waits for the host to come back running
+    /// `version`.
+    async fn install(&self, version: &Version, payloads: &[(u32, Vec<u8>)]) -> Result<(), Error> {
+        println!("Flashing {} payload(s) of {version}...", payloads.len());
+        self.flash_payloads(payloads)?;
+        println!("Flash complete. Verifying {version}...");
+        self.verify_running(Some(version)).await
     }
 
     /// Waits for the updated host to reappear over USB.
     pub async fn verify_updated_host(&self) -> Result<(), Error> {
+        self.verify_running(None).await
+    }
+
+    /// Waits for the updated host to reappear over USB running `version`, or
+    /// any version for `None`. A host that answers with another version still
+    /// runs an image the write did not replace.
+    async fn verify_running(&self, version: Option<&Version>) -> Result<(), Error> {
         let timeout = Duration::from_secs(30);
         let interval = Duration::from_secs(3);
         let start = Instant::now();
         let host_identifier = self.info.identifier;
+        let mut running = None;
 
         loop {
             let environment = UsbEnvironment::new();
@@ -400,7 +426,11 @@ impl UpdateTarget {
                     continue;
                 };
 
-                if host.identifier() == host_identifier {
+                if host.identifier() != host_identifier {
+                    continue;
+                }
+                running = Some(host.version());
+                if version.is_none_or(|version| *version == host.version()) {
                     println!(
                         "Verified hostInfo for {} (version {}).",
                         host.identifier(),
@@ -417,9 +447,12 @@ impl UpdateTarget {
             tokio::time::sleep(interval).await;
         }
 
-        Err(Error::Debug(
-            "Timed out waiting for update verification.".into(),
-        ))
+        Err(Error::Debug(match (running, version) {
+            (Some(running), Some(version)) => {
+                format!("The host came back running {running}, not {version}.")
+            }
+            _ => "Timed out waiting for update verification.".into(),
+        }))
     }
 }
 
@@ -627,10 +660,11 @@ async fn resolve_firmware(
     let versions = fetch_firmware_manifest(&host_identifier).await?;
     let selected_idx = select_firmware_version(&versions, current_version)?;
     let selected = &versions[selected_idx];
+    let version = selected.parsed()?;
 
     println!("Downloading firmware version {}...", selected.version);
     let payloads = download_firmware_payloads(&host_identifier, selected).await?;
-    Ok(ResolvedFirmware::Payloads(payloads))
+    Ok(ResolvedFirmware::Payloads(version, payloads))
 }
 
 fn select_update_target(mut hosts: Vec<UpdateTarget>) -> Result<UpdateTarget, Error> {
@@ -742,15 +776,14 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
             println!("Using firmware image {}.", path.display());
             println!("Flashing selected device...");
             selected_host.flash_firmware_image(path)?;
+            println!("Flash complete. Verifying update...");
+            selected_host.verify_updated_host().await?;
         }
-        ResolvedFirmware::Payloads(payloads) => {
-            println!("Flashing {} payload(s)...", payloads.len());
-            selected_host.flash_payloads(payloads)?;
+        ResolvedFirmware::Payloads(version, payloads) => {
+            selected_host.install(version, payloads).await?;
         }
     }
 
-    println!("Flash complete. Verifying update...");
-    selected_host.verify_updated_host().await?;
     println!("Update verified.");
 
     Ok(())
