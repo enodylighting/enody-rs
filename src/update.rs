@@ -2,12 +2,17 @@
 //!
 //! This module discovers EP01 devices through the CDC serial backend, fetches
 //! firmware manifests from Enody's firmware service, flashes payloads with
-//! `espflash`, and verifies that the host comes back online.
+//! `espflash`, and verifies that the host comes back online. It needs nothing
+//! from the firmware, so it recovers a unit whose image does not run and moves
+//! one off firmware older than [`crate::message::FIRMWARE_VERSION_MIN`]. Such
+//! a unit asked for a later version takes that version first, since only it
+//! moves the settings of older firmware into the layout later versions use,
+//! and it must come back running it before the next write.
 
 use crate::{
     environment::Environment,
     host::remote::RemoteHost,
-    message::{HostInfo, Version},
+    message::{HostInfo, Version, FIRMWARE_VERSION_MIN},
     runtime::remote::RemoteRuntime,
     usb::serialport::{SerialPortBackend, SerialPortDevice},
     usb::UsbEnvironment,
@@ -70,7 +75,8 @@ impl FirmwareVersion {
 
 enum ResolvedFirmware {
     LocalFile(PathBuf),
-    Payloads(Version, Vec<(u32, Vec<u8>)>),
+    /// Each version to write in turn, with its payloads.
+    Releases(Vec<(Version, Vec<(u32, Vec<u8>)>)>),
 }
 
 /// Device selected for firmware update: any ESP USB Serial/JTAG host.
@@ -383,16 +389,19 @@ impl UpdateTarget {
     }
 
     /// Downloads, flashes, and verifies a specific firmware version: the host
-    /// must come back running it.
+    /// must come back running it. A host on firmware older than
+    /// [`FIRMWARE_VERSION_MIN`] asked for a later version takes
+    /// [`FIRMWARE_VERSION_MIN`] first, and must come back running that too.
     pub async fn update_device(&self, version: &str) -> Result<(), Error> {
         let versions = fetch_firmware_manifest(&self.info.identifier).await?;
         let selected = versions
             .iter()
             .find(|fv| fv.version == version)
             .ok_or_else(|| Error::Debug(format!("Version {} not found", version)))?;
-        let version = selected.parsed()?;
-        let payloads = download_firmware_payloads(&self.info.identifier, selected).await?;
-        self.install(&version, &payloads).await
+        for (version, payloads) in download_releases(&self.info, &versions, selected).await? {
+            self.install(&version, &payloads).await?;
+        }
+        Ok(())
     }
 
     /// Writes `payloads`, then waits for the host to come back running
@@ -551,6 +560,55 @@ async fn download_firmware_payloads(
     Ok(payloads)
 }
 
+/// The manifest entries to write in turn to take a host running `current` to
+/// `selected`, each with the version the host then reports. Firmware older
+/// than [`FIRMWARE_VERSION_MIN`] keeps its settings where only that version
+/// moves them from, so such a host asked for a later version takes it first.
+fn plan<'a>(
+    current: &Version,
+    versions: &'a [FirmwareVersion],
+    selected: &'a FirmwareVersion,
+) -> Result<Vec<(Version, &'a FirmwareVersion)>, Error> {
+    let target = selected.parsed()?;
+    if *current >= FIRMWARE_VERSION_MIN || target <= FIRMWARE_VERSION_MIN {
+        return Ok(vec![(target, selected)]);
+    }
+    let bridge = versions
+        .iter()
+        .find(|fv| fv.version.parse::<Version>() == Ok(FIRMWARE_VERSION_MIN))
+        .ok_or_else(|| {
+            Error::Debug(format!(
+                "Firmware {current} needs {FIRMWARE_VERSION_MIN} first, \
+                 which the manifest does not offer."
+            ))
+        })?;
+    Ok(vec![(FIRMWARE_VERSION_MIN, bridge), (target, selected)])
+}
+
+/// Downloads the payloads of each version [`plan`] writes to take `host` to
+/// `selected`, all before anything is written.
+async fn download_releases(
+    host: &HostInfo,
+    versions: &[FirmwareVersion],
+    selected: &FirmwareVersion,
+) -> Result<Vec<(Version, Vec<(u32, Vec<u8>)>)>, Error> {
+    let plan = plan(&host.version, versions, selected)?;
+    if plan.len() > 1 {
+        let current = &host.version;
+        println!(
+            "Firmware {current} goes through {FIRMWARE_VERSION_MIN} first, \
+             which moves its settings."
+        );
+    }
+    let mut releases = Vec::new();
+    for (version, entry) in plan {
+        println!("Downloading firmware version {version}...");
+        let payloads = download_firmware_payloads(&host.identifier, entry).await?;
+        releases.push((version, payloads));
+    }
+    Ok(releases)
+}
+
 fn select_firmware_version(
     versions: &[FirmwareVersion],
     current_version: &Version,
@@ -637,8 +695,7 @@ fn select_firmware_version(
 }
 
 async fn resolve_firmware(
-    host_identifier: Identifier,
-    current_version: &Version,
+    host: &HostInfo,
     firmware: Option<PathBuf>,
 ) -> Result<ResolvedFirmware, Error> {
     if let Some(path) = firmware {
@@ -657,14 +714,10 @@ async fn resolve_firmware(
         return Ok(ResolvedFirmware::LocalFile(absolute_path));
     }
 
-    let versions = fetch_firmware_manifest(&host_identifier).await?;
-    let selected_idx = select_firmware_version(&versions, current_version)?;
-    let selected = &versions[selected_idx];
-    let version = selected.parsed()?;
-
-    println!("Downloading firmware version {}...", selected.version);
-    let payloads = download_firmware_payloads(&host_identifier, selected).await?;
-    Ok(ResolvedFirmware::Payloads(version, payloads))
+    let versions = fetch_firmware_manifest(&host.identifier).await?;
+    let selected_idx = select_firmware_version(&versions, &host.version)?;
+    let releases = download_releases(host, &versions, &versions[selected_idx]).await?;
+    Ok(ResolvedFirmware::Releases(releases))
 }
 
 fn select_update_target(mut hosts: Vec<UpdateTarget>) -> Result<UpdateTarget, Error> {
@@ -762,7 +815,7 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
         host_identifier, current_version
     );
 
-    let resolved = match resolve_firmware(host_identifier, current_version, firmware).await {
+    let resolved = match resolve_firmware(&host_info, firmware).await {
         Ok(r) => r,
         Err(e) => {
             log::debug!("Firmware resolution failed: {:?}", e);
@@ -779,8 +832,10 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
             println!("Flash complete. Verifying update...");
             selected_host.verify_updated_host().await?;
         }
-        ResolvedFirmware::Payloads(version, payloads) => {
-            selected_host.install(version, payloads).await?;
+        ResolvedFirmware::Releases(releases) => {
+            for (version, payloads) in releases {
+                selected_host.install(version, payloads).await?;
+            }
         }
     }
 
@@ -800,5 +855,46 @@ mod tests {
         // The ROM takes SPI_SET_PARAMS only with a 24-byte payload, total size second.
         assert_eq!(frame[..4], [0, 0x0b, 24, 0]);
         assert_eq!(frame[12..16], 0x0080_0000u32.to_le_bytes());
+    }
+
+    fn manifest(versions: &[&str]) -> Vec<FirmwareVersion> {
+        let entry = |version: &&str| FirmwareVersion {
+            version: version.to_string(),
+            payload: Vec::new(),
+        };
+        versions.iter().map(entry).collect()
+    }
+
+    /// The entries [`plan`] writes, by name, after checking that each reports
+    /// the version it is named for.
+    fn planned(current: &str, versions: &[FirmwareVersion], selected: &str) -> Option<Vec<String>> {
+        let selected = versions.iter().find(|fv| fv.version == selected).unwrap();
+        let plan = plan(&current.parse().unwrap(), versions, selected).ok()?;
+        let named = |(version, fv): (Version, &FirmwareVersion)| {
+            assert_eq!(version.to_string(), fv.version);
+            fv.version.clone()
+        };
+        Some(plan.into_iter().map(named).collect())
+    }
+
+    #[test]
+    fn older_firmware_goes_through_the_minimum() {
+        let versions = manifest(&["0.3.1", "0.3.0", "0.2.5"]);
+        let bridged = planned("0.2.5", &versions, "0.3.1").unwrap();
+        assert_eq!(bridged, ["0.3.0", "0.3.1"]);
+        // One write when the minimum is the version asked for, when the host
+        // runs it or later, and when the host stays below it.
+        assert_eq!(planned("0.2.5", &versions, "0.3.0").unwrap(), ["0.3.0"]);
+        assert_eq!(planned("0.3.0", &versions, "0.3.1").unwrap(), ["0.3.1"]);
+        assert_eq!(planned("0.2.4", &versions, "0.2.5").unwrap(), ["0.2.5"]);
+    }
+
+    #[test]
+    fn older_firmware_takes_nothing_without_the_minimum() {
+        let versions = manifest(&["0.3.1", "0.2.5", "latest"]);
+        assert_eq!(planned("0.2.5", &versions, "0.3.1"), None);
+        assert_eq!(planned("0.3.0", &versions, "0.3.1").unwrap(), ["0.3.1"]);
+        // Nothing could check that a host came back running it.
+        assert_eq!(planned("0.3.0", &versions, "latest"), None);
     }
 }
