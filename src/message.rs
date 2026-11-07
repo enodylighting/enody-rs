@@ -475,6 +475,12 @@ pub enum FixtureEvent {
     ///
     /// The first argument is the state sampled when the command began. The
     /// second argument is the transition supplied by the command.
+    ///
+    /// Subscribers are pushed each transition the fixture starts, whether a
+    /// command or a touch on the fixture started it. A display is a
+    /// transition of no length, and so is a stop, to where the fixture
+    /// stopped. A hold that ramps the fixture is pushed as the straight legs
+    /// it makes: one as it starts, and one more at each bounce.
     TransitionStart(FixtureState, Transition<FixtureState>),
     /// Transition terminal response.
     ///
