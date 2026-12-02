@@ -58,8 +58,16 @@ impl SerialPortConnection {
         let _ = port.set_parity(serialport::Parity::None);
         let _ = port.set_stop_bits(serialport::StopBits::One);
 
-        port.write_data_terminal_ready(false)?;
-        port.write_request_to_send(false)?;
+        // macOS opens a tty with RTS and DTR set, and the ESP32-C6 USB Serial/JTAG resets the
+        // chip while RTS is set and DTR is clear (esptool's USBJTAGSerialReset). Clearing RTS
+        // first passes through DTR alone, which does not reset.
+        if cfg!(target_os = "macos") {
+            port.write_request_to_send(false)?;
+            port.write_data_terminal_ready(false)?;
+        } else {
+            port.write_data_terminal_ready(false)?;
+            port.write_request_to_send(false)?;
+        }
         sleep(Duration::from_millis(100));
 
         // on windows the ESP32-C6 must be reboot upon opening a serial connection.
