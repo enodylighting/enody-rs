@@ -653,34 +653,77 @@ async fn download_releases(
     Ok(releases)
 }
 
-fn select_firmware_version(
-    versions: &[FirmwareVersion],
-    current_version: &Version,
-) -> Result<usize, Error> {
-    if versions.is_empty() {
-        return Err(Error::Debug("No firmware is offered for this host.".into()));
-    }
-
-    // Parse and sort indices by version, newest first
+/// The offered versions a host can report, newest first, each with its index
+/// in `versions`.
+fn newest_first(versions: &[FirmwareVersion]) -> Vec<(usize, Version)> {
     let mut indexed: Vec<(usize, Version)> = versions
         .iter()
         .enumerate()
         .filter_map(|(i, fv)| fv.version.parse::<Version>().ok().map(|v| (i, v)))
         .collect();
     indexed.sort_by(|a, b| b.1.cmp(&a.1));
+    indexed
+}
 
+/// The choice an empty answer makes from `newest_first`: the newest version,
+/// and only when the host runs an older one, so that the default never takes
+/// a host back to older firmware or writes the version it runs again.
+fn default_choice(newest_first: &[(usize, Version)], current: &Version) -> Option<usize> {
+    let (_, newest) = newest_first.first()?;
+    (newest > current).then_some(1)
+}
+
+/// The version `answer` picks from `newest_first`, as its index in the offered
+/// versions: the one it numbers, or [`default_choice`] when it is empty. `None`
+/// picks nothing, and nothing is written.
+fn choose(
+    newest_first: &[(usize, Version)],
+    current: &Version,
+    answer: &str,
+) -> Result<Option<usize>, Error> {
+    let count = newest_first.len();
+    let answer = answer.trim();
+    let number = if answer.is_empty() {
+        match default_choice(newest_first, current) {
+            Some(number) => number,
+            None => return Ok(None),
+        }
+    } else {
+        answer.parse::<usize>().map_err(|_| {
+            Error::Debug(format!(
+                "Invalid selection '{answer}'. Expected a number between 1 and {count}."
+            ))
+        })?
+    };
+    if !(1..=count).contains(&number) {
+        return Err(Error::Debug(format!(
+            "Selection {number} is out of range. Expected 1..={count}."
+        )));
+    }
+    Ok(Some(newest_first[number - 1].0))
+}
+
+fn select_firmware_version(
+    versions: &[FirmwareVersion],
+    current_version: &Version,
+) -> Result<Option<usize>, Error> {
+    if versions.is_empty() {
+        return Err(Error::Debug("No firmware is offered for this host.".into()));
+    }
+
+    let indexed = newest_first(versions);
     if indexed.is_empty() {
         return Err(Error::Debug(
             "No firmware versions with valid semver found.".into(),
         ));
     }
 
-    let recommended_version = &indexed[0].1;
+    let default = default_choice(&indexed, current_version);
 
     println!("Available firmware versions:");
     for (display_idx, (orig_idx, ver)) in indexed.iter().enumerate() {
         let mut markers = Vec::new();
-        if ver == recommended_version {
+        if default == Some(display_idx + 1) {
             markers.push("recommended");
         }
         if ver == current_version {
@@ -699,10 +742,14 @@ fn select_firmware_version(
         );
     }
 
-    let range = if indexed.len() > 1 {
-        format!(" [1-{}, default: 1]", indexed.len())
-    } else {
-        " [default: 1]".into()
+    if default.is_none() {
+        println!("Nothing newer than {current_version} is offered.");
+    }
+    let range = match (indexed.len(), default) {
+        (1, Some(_)) => " [default: 1]".into(),
+        (1, None) => " [1, default: none]".into(),
+        (count, Some(_)) => format!(" [1-{count}, default: 1]"),
+        (count, None) => format!(" [1-{count}, default: none]"),
     };
     print!("Select version{}: ", range);
     io::stdout()
@@ -714,34 +761,13 @@ fn select_firmware_version(
         .read_line(&mut line)
         .map_err(|e| Error::Debug(format!("Failed to read version selection: {e}")))?;
 
-    let trimmed = line.trim();
-    let selection = if trimmed.is_empty() {
-        1
-    } else {
-        trimmed.parse::<usize>().map_err(|_| {
-            Error::Debug(format!(
-                "Invalid selection '{}'. Expected a number between 1 and {}.",
-                trimmed,
-                indexed.len()
-            ))
-        })?
-    };
-
-    if selection < 1 || selection > indexed.len() {
-        return Err(Error::Debug(format!(
-            "Selection {} is out of range. Expected 1..={}.",
-            selection,
-            indexed.len()
-        )));
-    }
-
-    Ok(indexed[selection - 1].0)
+    choose(&indexed, current_version, &line)
 }
 
 async fn resolve_firmware(
     host: &HostInfo,
     firmware: Option<PathBuf>,
-) -> Result<ResolvedFirmware, Error> {
+) -> Result<Option<ResolvedFirmware>, Error> {
     if let Some(path) = firmware {
         let absolute_path = std::fs::canonicalize(&path).map_err(|e| {
             Error::Debug(format!(
@@ -755,14 +781,16 @@ async fn resolve_firmware(
                 absolute_path.display()
             )));
         }
-        return Ok(ResolvedFirmware::LocalFile(absolute_path));
+        return Ok(Some(ResolvedFirmware::LocalFile(absolute_path)));
     }
 
     let api = Api::new()?;
     let versions = api.offer(&host.identifier).await?;
-    let selected_idx = select_firmware_version(&versions, &host.version)?;
-    let releases = download_releases(&api, host, &versions, &versions[selected_idx]).await?;
-    Ok(ResolvedFirmware::Releases(releases))
+    let Some(selected) = select_firmware_version(&versions, &host.version)? else {
+        return Ok(None);
+    };
+    let releases = download_releases(&api, host, &versions, &versions[selected]).await?;
+    Ok(Some(ResolvedFirmware::Releases(releases)))
 }
 
 fn select_update_target(mut hosts: Vec<UpdateTarget>) -> Result<UpdateTarget, Error> {
@@ -860,7 +888,10 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
         host_identifier, current_version
     );
 
-    let resolved = resolve_firmware(&host_info, firmware).await?;
+    let Some(resolved) = resolve_firmware(&host_info, firmware).await? else {
+        println!("Nothing written: {host_identifier} stays on {current_version}.");
+        return Ok(());
+    };
 
     match &resolved {
         ResolvedFirmware::LocalFile(path) => {
@@ -1072,5 +1103,35 @@ mod tests {
         assert_eq!(planned("0.3.0", &versions, "0.3.1").unwrap(), ["0.3.1"]);
         // Nothing could check that a host came back running it.
         assert_eq!(planned("0.3.0", &versions, "latest"), None);
+    }
+
+    #[test]
+    fn the_default_never_goes_back() {
+        let versions = offered(&["0.3.0", "0.3.1", "0.2.5"]);
+        let indexed = newest_first(&versions);
+        let chosen = |current: &str| {
+            let choice = choose(&indexed, &current.parse().unwrap(), "\n").unwrap()?;
+            Some(versions[choice].version.as_str())
+        };
+        assert_eq!(chosen("0.3.0"), Some("0.3.1"));
+        assert_eq!(chosen("0.2.3"), Some("0.3.1"));
+        assert_eq!(chosen("0.3.1"), None);
+        assert_eq!(chosen("0.3.97"), None);
+    }
+
+    #[test]
+    fn a_number_picks_any_offered_version() {
+        let versions = offered(&["0.3.0", "0.3.1", "0.2.5"]);
+        let indexed = newest_first(&versions);
+        let current = "0.3.97".parse().unwrap();
+        let chosen = |answer: &str| {
+            let choice = choose(&indexed, &current, answer)?;
+            Ok::<_, Error>(choice.map(|choice| versions[choice].version.as_str()))
+        };
+        assert_eq!(chosen("3\n").unwrap(), Some("0.2.5"));
+        assert_eq!(chosen(" 1 ").unwrap(), Some("0.3.1"));
+        assert!(chosen("0").is_err());
+        assert!(chosen("4").is_err());
+        assert!(chosen("latest").is_err());
     }
 }
