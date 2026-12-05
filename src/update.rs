@@ -2,9 +2,9 @@
 //!
 //! This module finds EP01 hosts on USB serial ports and asks the firmware on
 //! each for its identifier and version. For the host chosen, it fetches the
-//! manifest for that identifier from Enody's firmware service, writes a
-//! version's payloads with `espflash` through the chip's ROM bootloader, and
-//! waits for the host to come back running that version.
+//! versions offered to that identifier from `api.enody.lighting`, writes a
+//! version's `recover` install with `espflash` through the chip's ROM
+//! bootloader, and waits for the host to come back running that version.
 //!
 //! A host whose firmware does not answer reports no identifier, so no firmware
 //! can be fetched for it. It can only be given a local image.
@@ -33,7 +33,7 @@ use std::{
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRMWARE_FLASH_OFFSET: u32 = 0x0002_0000;
-const FIRMWARE_BASE_URL: &str = "https://firmware.enody.lighting";
+const API_URL: &str = "https://api.enody.lighting";
 
 /// EP01's flash.
 const FLASH_SIZE: u32 = 8 * 1024 * 1024;
@@ -48,33 +48,64 @@ fn rom_flash_size() -> espflash::command::Command<'static> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct FirmwarePayload {
-    offset: u32,
-    length: u32,
-    data: String,
-    sha256: String,
+/// `GET /hosts/{host}/firmware`.
+#[derive(Deserialize)]
+struct Offer {
+    versions: Vec<FirmwareVersion>,
 }
 
-/// Firmware version entry from the Enody firmware manifest.
+/// A firmware version `api.enody.lighting` offers a host.
 #[derive(Clone, Debug, Deserialize)]
 pub struct FirmwareVersion {
     version: String,
-    payload: Vec<FirmwarePayload>,
+    installs: Vec<Install>,
+}
+
+/// The API's contract has a client skip an install whose method it does not
+/// know.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "method", rename_all = "lowercase")]
+enum Install {
+    Recover {
+        regions: Vec<Region>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Region {
+    name: String,
+    offset: u32,
+    length: u32,
+    sha256: String,
+    href: String,
 }
 
 impl FirmwareVersion {
-    /// Returns the version string from the manifest.
+    /// Returns the version string from the offer.
     pub fn version(&self) -> &str {
         &self.version
     }
 
-    /// The version a host reports once it runs this entry's payloads.
+    /// The version a host reports once it runs this version.
     fn parsed(&self) -> Result<Version, Error> {
         let version = &self.version;
         version
             .parse()
             .map_err(|_| Error::Debug(format!("Version {version} is not major.minor.patch")))
+    }
+
+    /// The regions of this version's `recover` install, in the order they are
+    /// written.
+    fn regions(&self) -> Result<&[Region], Error> {
+        self.installs
+            .iter()
+            .find_map(|install| match install {
+                Install::Recover { regions } => Some(regions.as_slice()),
+                Install::Unknown => None,
+            })
+            .ok_or_else(|| Error::Debug(format!("{} has no recover install.", self.version)))
     }
 }
 
@@ -381,12 +412,12 @@ impl UpdateTarget {
 
     /// Fetches firmware versions available for this target.
     pub async fn available_firmware(&self) -> Result<Vec<FirmwareVersion>, Error> {
-        fetch_firmware_manifest(&self.info.identifier).await
+        fetch_firmware_offer(&self.info.identifier).await
     }
 
-    /// Returns whether a newer manifest version exists for this target.
+    /// Returns whether a version newer than the host runs is offered.
     pub async fn update_available(&self) -> Result<bool, Error> {
-        let versions = fetch_firmware_manifest(&self.info.identifier).await?;
+        let versions = fetch_firmware_offer(&self.info.identifier).await?;
         let current = &self.info.version;
         Ok(versions
             .iter()
@@ -398,12 +429,13 @@ impl UpdateTarget {
     /// [`FIRMWARE_VERSION_MIN`] asked for a later version takes
     /// [`FIRMWARE_VERSION_MIN`] first, and must come back running that too.
     pub async fn update_device(&self, version: &str) -> Result<(), Error> {
-        let versions = fetch_firmware_manifest(&self.info.identifier).await?;
+        let api = Api::new()?;
+        let versions = api.offer(&self.info.identifier).await?;
         let selected = versions
             .iter()
             .find(|fv| fv.version == version)
             .ok_or_else(|| Error::Debug(format!("Version {} not found", version)))?;
-        for (version, payloads) in download_releases(&self.info, &versions, selected).await? {
+        for (version, payloads) in download_releases(&api, &self.info, &versions, selected).await? {
             self.install(&version, &payloads).await?;
         }
         Ok(())
@@ -470,102 +502,94 @@ impl UpdateTarget {
     }
 }
 
-/// Fetches the firmware manifest for a host identifier.
-pub async fn fetch_firmware_manifest(host_id: &Identifier) -> Result<Vec<FirmwareVersion>, Error> {
-    let url = format!("{}/{}/firmware.json", FIRMWARE_BASE_URL, host_id);
-    println!("Fetching firmware manifest for {}...", host_id);
-
-    let response = reqwest::get(&url).await.map_err(|e| {
-        log::debug!("Firmware manifest fetch error: {e}");
-        Error::Debug(format!("Failed to fetch firmware manifest from {url}"))
-    })?;
-
-    if !response.status().is_success() {
-        log::debug!("Firmware manifest status {}: {url}", response.status());
-        return Err(Error::Debug(format!(
-            "Failed to fetch firmware manifest from {url}"
-        )));
-    }
-
-    let versions: Vec<FirmwareVersion> = response.json().await.map_err(|e| {
-        log::debug!("Firmware manifest parse error: {e}");
-        Error::Debug(format!("Failed to parse firmware manifest from {url}"))
-    })?;
-
-    Ok(versions)
+/// Fetches the firmware versions `api.enody.lighting` offers a host.
+pub async fn fetch_firmware_offer(host_id: &Identifier) -> Result<Vec<FirmwareVersion>, Error> {
+    Api::new()?.offer(host_id).await
 }
 
-async fn download_payload(
-    host_id: &Identifier,
-    payload: &FirmwarePayload,
-) -> Result<Vec<u8>, Error> {
-    let url = format!("{}/{}/{}", FIRMWARE_BASE_URL, host_id, payload.data);
-    let response = reqwest::get(&url).await.map_err(|e| {
-        log::debug!("Payload download error for {}: {e}", payload.data);
-        Error::Debug(format!("Failed to download payload {}", payload.data))
-    })?;
+/// `api.enody.lighting`, or a stand-in for it at `base`.
+struct Api {
+    base: reqwest::Url,
+    client: reqwest::Client,
+}
 
-    if !response.status().is_success() {
-        log::debug!(
-            "Payload download status {} for {}",
-            response.status(),
-            payload.data
-        );
-        return Err(Error::Debug(format!(
-            "Failed to download payload {}",
-            payload.data
-        )));
+impl Api {
+    fn new() -> Result<Self, Error> {
+        Self::at(API_URL)
     }
 
-    let data = response.bytes().await.map_err(|e| {
-        log::debug!("Payload read error for {}: {e}", payload.data);
-        Error::Debug(format!("Failed to download payload {}", payload.data))
-    })?;
+    fn at(base: &str) -> Result<Self, Error> {
+        let base = reqwest::Url::parse(base)
+            .map_err(|e| Error::Debug(format!("Firmware API URL {base}: {e}")))?;
+        let client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| Error::Debug(format!("Failed to start an HTTP client: {e}")))?;
+        Ok(Self { base, client })
+    }
 
-    if data.len() as u32 != payload.length {
+    /// `href`, resolved against the API, as it answers `GET` with 200.
+    async fn get(&self, href: &str, accept: &str) -> Result<reqwest::Response, Error> {
+        let url = self.base.join(href).map_err(|e| {
+            log::debug!("Firmware href {href}: {e}");
+            Error::Debug(format!("Failed to resolve {href}"))
+        })?;
+        let request = self.client.get(url.clone());
+        let request = request.header(reqwest::header::ACCEPT, accept);
+        let response = request.send().await.map_err(|e| {
+            log::debug!("Firmware request error: {e}");
+            Error::Debug(format!("Failed to fetch {url}"))
+        })?;
+        match response.status() {
+            reqwest::StatusCode::OK => Ok(response),
+            status => Err(Error::Debug(format!("Failed to fetch {url}: {status}"))),
+        }
+    }
+
+    async fn offer(&self, host_id: &Identifier) -> Result<Vec<FirmwareVersion>, Error> {
+        println!("Fetching the firmware offered to {host_id}...");
+        let path = format!("/hosts/{host_id}/firmware");
+        let response = self.get(&path, "application/json").await?;
+        let offer: Offer = response.json().await.map_err(|e| {
+            log::debug!("Firmware offer parse error: {e:?}");
+            Error::Debug(format!("Failed to read the firmware offered at {path}"))
+        })?;
+        Ok(offer.versions)
+    }
+
+    async fn region(&self, region: &Region) -> Result<Vec<u8>, Error> {
+        let response = self.get(&region.href, "application/octet-stream").await?;
+        let data = response.bytes().await.map_err(|e| {
+            log::debug!("Region read error for {}: {e}", region.href);
+            Error::Debug(format!("Failed to download {}", region.name))
+        })?;
+        check_region(region, &data)?;
+        Ok(data.to_vec())
+    }
+}
+
+/// Refuses `data` unless it has the length and SHA-256 the offer gives
+/// `region`.
+fn check_region(region: &Region, data: &[u8]) -> Result<(), Error> {
+    use sha2::{Digest, Sha256};
+    let name = &region.name;
+    if data.len() != region.length as usize {
         return Err(Error::Debug(format!(
-            "Payload {} size mismatch: expected {} bytes, got {}",
-            payload.data,
-            payload.length,
+            "Region {name} size mismatch: expected {} bytes, got {}",
+            region.length,
             data.len()
         )));
     }
-
-    use sha2::{Digest, Sha256};
-    let hash = format!("{:x}", Sha256::digest(&data));
-    if hash != payload.sha256 {
+    let hash = format!("{:x}", Sha256::digest(data));
+    if hash != region.sha256 {
         return Err(Error::Debug(format!(
-            "Payload {} SHA-256 mismatch: expected {}, got {}",
-            payload.data, payload.sha256, hash
+            "Region {name} SHA-256 mismatch: expected {}, got {hash}",
+            region.sha256
         )));
     }
-
-    Ok(data.to_vec())
+    Ok(())
 }
 
-async fn download_firmware_payloads(
-    host_id: &Identifier,
-    version: &FirmwareVersion,
-) -> Result<Vec<(u32, Vec<u8>)>, Error> {
-    let mut payloads = Vec::new();
-    let total = version.payload.len();
-
-    for (i, fw_payload) in version.payload.iter().enumerate() {
-        println!(
-            "  Downloading payload {}/{}: {} ({} bytes)...",
-            i + 1,
-            total,
-            fw_payload.data,
-            fw_payload.length
-        );
-        let data = download_payload(host_id, fw_payload).await?;
-        payloads.push((fw_payload.offset, data));
-    }
-
-    Ok(payloads)
-}
-
-/// The manifest entries to write in turn to take a host running `current` to
+/// The offered versions to write in turn to take a host running `current` to
 /// `selected`, each with the version the host then reports. Firmware older
 /// than [`FIRMWARE_VERSION_MIN`] keeps its settings where only that version
 /// moves them from, so such a host asked for a later version takes it first.
@@ -584,15 +608,17 @@ fn plan<'a>(
         .ok_or_else(|| {
             Error::Debug(format!(
                 "Firmware {current} needs {FIRMWARE_VERSION_MIN} first, \
-                 which the manifest does not offer."
+                 which is not offered."
             ))
         })?;
     Ok(vec![(FIRMWARE_VERSION_MIN, bridge), (target, selected)])
 }
 
-/// Downloads the payloads of each version [`plan`] writes to take `host` to
-/// `selected`, all before anything is written.
+/// Downloads the `recover` install of each version [`plan`] writes to take
+/// `host` to `selected`, each region checked against the offer, all before
+/// anything is written.
 async fn download_releases(
+    api: &Api,
     host: &HostInfo,
     versions: &[FirmwareVersion],
     selected: &FirmwareVersion,
@@ -605,10 +631,19 @@ async fn download_releases(
              which moves its settings."
         );
     }
-    let mut releases = Vec::new();
+    let mut installs = Vec::new();
     for (version, entry) in plan {
+        installs.push((version, entry.regions()?));
+    }
+    let mut releases = Vec::new();
+    for (version, regions) in installs {
         println!("Downloading firmware version {version}...");
-        let payloads = download_firmware_payloads(&host.identifier, entry).await?;
+        let mut payloads = Vec::new();
+        for region in regions {
+            let (name, length, offset) = (&region.name, region.length, region.offset);
+            println!("  Downloading {name} ({length} bytes at offset {offset:#x})...");
+            payloads.push((offset, api.region(region).await?));
+        }
         releases.push((version, payloads));
     }
     Ok(releases)
@@ -619,7 +654,7 @@ fn select_firmware_version(
     current_version: &Version,
 ) -> Result<usize, Error> {
     if versions.is_empty() {
-        return Err(Error::Debug("No firmware versions available.".into()));
+        return Err(Error::Debug("No firmware is offered for this host.".into()));
     }
 
     // Parse and sort indices by version, newest first
@@ -719,9 +754,10 @@ async fn resolve_firmware(
         return Ok(ResolvedFirmware::LocalFile(absolute_path));
     }
 
-    let versions = fetch_firmware_manifest(&host.identifier).await?;
+    let api = Api::new()?;
+    let versions = api.offer(&host.identifier).await?;
     let selected_idx = select_firmware_version(&versions, &host.version)?;
-    let releases = download_releases(host, &versions, &versions[selected_idx]).await?;
+    let releases = download_releases(&api, host, &versions, &versions[selected_idx]).await?;
     Ok(ResolvedFirmware::Releases(releases))
 }
 
@@ -845,6 +881,14 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+
+    const HOST: &str = "01234567-89ab-4cde-8f01-23456789abcd";
 
     #[test]
     fn the_rom_hears_eight_mebibytes() {
@@ -855,10 +899,138 @@ mod tests {
         assert_eq!(frame[12..16], 0x0080_0000u32.to_le_bytes());
     }
 
-    fn manifest(versions: &[&str]) -> Vec<FirmwareVersion> {
+    /// Answers a `GET` of each path in `routes` with its body, and of any
+    /// other with 404, on a loopback port, one connection per request.
+    /// Returns the port's URL and the head of every request.
+    fn serve(routes: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let seen = heads.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = String::new();
+                let mut reader = BufReader::new(&stream);
+                while reader.read_line(&mut head).unwrap_or(0) > 2 {}
+                let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+                seen.lock().unwrap().push(head);
+                let (status, body) = match routes.iter().find(|(route, _)| *route == path) {
+                    Some((_, body)) => ("200 OK", body.as_slice()),
+                    None => ("404 Not Found", &[][..]),
+                };
+                let length = body.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        (url, heads)
+    }
+
+    /// An offer as `api.enody.lighting` writes one, with a member and a method
+    /// this client does not know, and the bytes served for its regions: 0.3.0's
+    /// app is not the one the offer names.
+    fn stand_in() -> Vec<(String, Vec<u8>)> {
+        let offer = r#"{"versions": [
+            {"version": "0.3.1", "secure_version": 0, "href": "/hosts/{host}/firmware/0.3.1",
+             "installs": [
+                {"method": "update", "slots": [{"offset": 3276800, "length": 4}]},
+                {"method": "recover", "regions": [
+                    {"name": "bootloader", "offset": 0, "length": 4, "sha256": "{boot}",
+                     "href": "/hosts/{host}/firmware/0.3.1/regions/0x0", "treatment": "signed"},
+                    {"name": "app", "offset": 131072, "length": 4, "sha256": "{app}",
+                     "href": "/hosts/{host}/firmware/0.3.1/regions/0x20000"}]}]},
+            {"version": "0.3.0", "secure_version": 0, "href": "/hosts/{host}/firmware/0.3.0",
+             "installs": [{"method": "recover", "regions": [
+                    {"name": "app", "offset": 131072, "length": 4, "sha256": "{app}",
+                     "href": "/hosts/{host}/firmware/0.3.0/regions/0x20000"}]}]}],
+          "links": {"host": "/hosts/{host}"}}"#;
+        let sha256 = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+        let offer = offer
+            .replace("{host}", HOST)
+            .replace("{boot}", &sha256(b"boot"))
+            .replace("{app}", &sha256(b"app!"));
+        let path = |rest: &str| format!("/hosts/{HOST}/firmware{rest}");
+        vec![
+            (path(""), offer.into_bytes()),
+            (path("/0.3.1/regions/0x0"), b"boot".to_vec()),
+            (path("/0.3.1/regions/0x20000"), b"app!".to_vec()),
+            (path("/0.3.0/regions/0x20000"), b"app?".to_vec()),
+        ]
+    }
+
+    #[tokio::test]
+    async fn an_offer_is_read_as_the_contract_says() {
+        let (url, _) = serve(stand_in());
+        let versions = Api::at(&url).unwrap().offer(&HOST.parse().unwrap()).await;
+        let versions = versions.unwrap();
+        let listed: Vec<&str> = versions.iter().map(FirmwareVersion::version).collect();
+        assert_eq!(listed, ["0.3.1", "0.3.0"]);
+        let offsets = |version: &FirmwareVersion| -> Vec<u32> {
+            let regions = version.regions().unwrap();
+            regions.iter().map(|region| region.offset).collect()
+        };
+        assert_eq!(offsets(&versions[0]), [0, 0x20000]);
+        assert_eq!(offsets(&versions[1]), [0x20000]);
+    }
+
+    #[tokio::test]
+    async fn an_install_downloads_only_as_offered() {
+        let (url, heads) = serve(stand_in());
+        let api = Api::at(&url).unwrap();
+        let identifier = HOST.parse().unwrap();
+        let versions = api.offer(&identifier).await.unwrap();
+        let host = |version: &str| HostInfo {
+            identifier,
+            version: version.parse().unwrap(),
+        };
+        let (current, older) = (host("0.3.0"), host("0.2.5"));
+        let releases = download_releases(&api, &current, &versions, &versions[0]);
+        let payloads = vec![(0, b"boot".to_vec()), (0x20000, b"app!".to_vec())];
+        assert_eq!(releases.await.unwrap(), [(Version::new(0, 3, 1), payloads)]);
+        let changed = |result: Result<_, Error>| match result {
+            Err(Error::Debug(e)) => e.starts_with("Region app SHA-256"),
+            _ => false,
+        };
+        let direct = download_releases(&api, &current, &versions, &versions[1]);
+        assert!(changed(direct.await));
+        let bridged = download_releases(&api, &older, &versions, &versions[0]);
+        assert!(changed(bridged.await));
+
+        let heads = heads.lock().unwrap();
+        let paths: Vec<&str> = heads.iter().filter_map(|h| h.split(' ').nth(1)).collect();
+        let fetched = ["", "/0.3.1/regions/0x0", "/0.3.1/regions/0x20000"];
+        let refused = ["/0.3.0/regions/0x20000"; 2];
+        let expected: Vec<String> = [&fetched[..], &refused[..]]
+            .concat()
+            .iter()
+            .map(|rest| format!("/hosts/{HOST}/firmware{rest}"))
+            .collect();
+        assert_eq!(paths, expected);
+        let offer = heads[0].to_lowercase();
+        assert!(offer.contains("accept: application/json\r\n"));
+    }
+
+    #[test]
+    fn a_region_is_the_bytes_the_offer_names() {
+        let region = Region {
+            name: "app".into(),
+            offset: 0x20000,
+            length: 4,
+            sha256: format!("{:x}", Sha256::digest(b"app!")),
+            href: String::new(),
+        };
+        assert!(check_region(&region, b"app!").is_ok());
+        assert!(check_region(&region, b"app").is_err());
+        assert!(check_region(&region, b"app?").is_err());
+    }
+
+    fn offered(versions: &[&str]) -> Vec<FirmwareVersion> {
         let entry = |version: &&str| FirmwareVersion {
             version: version.to_string(),
-            payload: Vec::new(),
+            installs: Vec::new(),
         };
         versions.iter().map(entry).collect()
     }
@@ -877,7 +1049,7 @@ mod tests {
 
     #[test]
     fn older_firmware_goes_through_the_minimum() {
-        let versions = manifest(&["0.3.1", "0.3.0", "0.2.5"]);
+        let versions = offered(&["0.3.1", "0.3.0", "0.2.5"]);
         let bridged = planned("0.2.5", &versions, "0.3.1").unwrap();
         assert_eq!(bridged, ["0.3.0", "0.3.1"]);
         // One write when the minimum is the version asked for, when the host
@@ -889,7 +1061,7 @@ mod tests {
 
     #[test]
     fn older_firmware_takes_nothing_without_the_minimum() {
-        let versions = manifest(&["0.3.1", "0.2.5", "latest"]);
+        let versions = offered(&["0.3.1", "0.2.5", "latest"]);
         assert_eq!(planned("0.2.5", &versions, "0.3.1"), None);
         assert_eq!(planned("0.3.0", &versions, "0.3.1").unwrap(), ["0.3.1"]);
         // Nothing could check that a host came back running it.

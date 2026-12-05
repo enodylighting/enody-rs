@@ -328,9 +328,16 @@ It asks the product's running firmware for its identifier and fetches firmware
 for that identifier, so a product whose firmware does not answer can only be
 given a local image. A product on firmware older than `FIRMWARE_VERSION_MIN`
 takes that version first, since only that version migrates the older
-firmware's settings. After each version it writes from the manifest, the
-product has to come back over USB running that version before anything else is
-written.
+firmware's settings. After each version it writes, the product has to come
+back over USB running that version before anything else is written.
+
+The versions a product may install come from
+`https://api.enody.lighting/hosts/{host}/firmware`. A version is written
+through its `recover` install: every region is downloaded from its `href` and
+checked against the length and SHA-256 the offer gives it before the ROM is
+opened, then all of them are written in one ROM session, in the listed order,
+after `SPI_SET_PARAMS` has given the ROM the flash size. An install method
+it does not know is skipped.
 
 ## CLI Discovery Behavior
 
