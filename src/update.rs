@@ -820,14 +820,7 @@ pub async fn update_remote_host(firmware: Option<PathBuf>, force: bool) -> Resul
         host_identifier, current_version
     );
 
-    let resolved = match resolve_firmware(&host_info, firmware).await {
-        Ok(r) => r,
-        Err(e) => {
-            log::debug!("Firmware resolution failed: {:?}", e);
-            println!("Encountered error fetching firmware.");
-            std::process::exit(1);
-        }
-    };
+    let resolved = resolve_firmware(&host_info, firmware).await?;
 
     match &resolved {
         ResolvedFirmware::LocalFile(path) => {
