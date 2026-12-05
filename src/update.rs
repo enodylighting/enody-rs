@@ -34,6 +34,9 @@ use std::{
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRMWARE_FLASH_OFFSET: u32 = 0x0002_0000;
 const API_URL: &str = "https://api.enody.lighting";
+/// The API logs it beside the host, so its logs show which clients each host
+/// is updated with.
+const USER_AGENT: &str = concat!("enody/", env!("CARGO_PKG_VERSION"));
 
 /// EP01's flash.
 const FLASH_SIZE: u32 = 8 * 1024 * 1024;
@@ -522,6 +525,7 @@ impl Api {
         let base = reqwest::Url::parse(base)
             .map_err(|e| Error::Debug(format!("Firmware API URL {base}: {e}")))?;
         let client = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
             .build()
             .map_err(|e| Error::Debug(format!("Failed to start an HTTP client: {e}")))?;
         Ok(Self { base, client })
@@ -1011,6 +1015,8 @@ mod tests {
         assert_eq!(paths, expected);
         let offer = heads[0].to_lowercase();
         assert!(offer.contains("accept: application/json\r\n"));
+        let agent = concat!("user-agent: enody/", env!("CARGO_PKG_VERSION"), "\r\n");
+        assert!(heads.iter().all(|head| head.to_lowercase().contains(agent)));
     }
 
     #[test]
