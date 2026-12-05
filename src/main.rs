@@ -16,6 +16,7 @@ use std::{
     env,
     io::{self, Write},
     path::PathBuf,
+    process::ExitCode,
     time::Duration,
 };
 
@@ -255,20 +256,29 @@ struct HostTarget {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), enody::Error> {
+async fn main() -> ExitCode {
     env_logger::Builder::from_default_env()
         .format_timestamp_millis()
         .init();
 
-    let result = run(EnodyCLI::parse()).await;
-    match &result {
-        Err(enody::Error::Outdated(version)) => eprintln!("This device's {}", outdated(version)),
-        Err(enody::Error::TokenLimit) => {
-            eprintln!("This device's WiFi token slots are all taken; revoke some over USB.")
+    match run(EnodyCLI::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{}", failure_message(&error));
+            ExitCode::FAILURE
         }
-        _ => {}
     }
-    result
+}
+
+fn failure_message(error: &enody::Error) -> String {
+    match error {
+        enody::Error::Debug(message) => message.clone(),
+        enody::Error::Outdated(version) => format!("This device's {}", outdated(version)),
+        enody::Error::TokenLimit => {
+            "This device's WiFi token slots are all taken; revoke some over USB.".into()
+        }
+        error => format!("Error: {error:?}"),
+    }
 }
 
 async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
@@ -1503,4 +1513,20 @@ async fn generate_token_for_runtime(
     let path = TokenStore::save_token(&token)?;
     println!("Saved token to {}", path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_prints_once_as_a_message() {
+        let range = "Selection 4 is out of range. Expected 1..=3.";
+        assert_eq!(failure_message(&enody::Error::Debug(range.into())), range);
+        let outdated = failure_message(&enody::Error::Outdated(Version::new(0, 2, 5)));
+        assert!(outdated.starts_with("This device's firmware 0.2.5 is older than 0.3.0,"));
+        let slots = "This device's WiFi token slots are all taken; revoke some over USB.";
+        assert_eq!(failure_message(&enody::Error::TokenLimit), slots);
+        assert_eq!(failure_message(&enody::Error::Timeout), "Error: Timeout");
+    }
 }
