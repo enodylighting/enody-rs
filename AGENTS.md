@@ -324,10 +324,10 @@ third-party app; the instruction comes from the product.
 ## Firmware Updates
 
 `update::UpdateTarget` flashes a product through its ROM bootloader over USB.
-It needs nothing from the firmware, so it also recovers a product whose image
-does not run, and it is how a product leaves firmware older than
-`FIRMWARE_VERSION_MIN`. Asked for a later version, such a product takes
-`FIRMWARE_VERSION_MIN` first, since only that version moves the older
+It asks the product's running firmware for its identifier and fetches firmware
+for that identifier, so a product whose firmware does not answer can only be
+given a local image. A product on firmware older than `FIRMWARE_VERSION_MIN`
+takes that version first, since only that version migrates the older
 firmware's settings. After each version it writes from the manifest, the
 product has to come back over USB running that version before anything else is
 written.

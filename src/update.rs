@@ -1,13 +1,18 @@
 //! EP01 firmware update helpers.
 //!
-//! This module discovers EP01 devices through the CDC serial backend, fetches
-//! firmware manifests from Enody's firmware service, flashes payloads with
-//! `espflash`, and verifies that the host comes back online. It needs nothing
-//! from the firmware, so it recovers a unit whose image does not run and moves
-//! one off firmware older than [`crate::message::FIRMWARE_VERSION_MIN`]. Such
-//! a unit asked for a later version takes that version first, since only it
-//! moves the settings of older firmware into the layout later versions use,
-//! and it must come back running it before the next write.
+//! This module finds EP01 hosts on USB serial ports and asks the firmware on
+//! each for its identifier and version. For the host chosen, it fetches the
+//! manifest for that identifier from Enody's firmware service, writes a
+//! version's payloads with `espflash` through the chip's ROM bootloader, and
+//! waits for the host to come back running that version.
+//!
+//! A host whose firmware does not answer reports no identifier, so no firmware
+//! can be fetched for it. It can only be given a local image.
+//!
+//! Firmware older than [`crate::message::FIRMWARE_VERSION_MIN`] keeps its
+//! settings in a layout only that version migrates. Updating such a host
+//! writes `FIRMWARE_VERSION_MIN` first and waits for the host to come back
+//! running it, then writes the version asked for.
 
 use crate::{
     environment::Environment,
