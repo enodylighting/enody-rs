@@ -349,8 +349,13 @@ async fn target_host(
         }
     }
     hosts.retain(|host| wanted(&host.identifier()));
+    Ok((Some(discovered), only(hosts)?))
+}
+
+/// The one host left after `--host`, or what to do about there being more or none.
+fn only<T>(mut hosts: Vec<T>) -> Result<T, enody::Error> {
     match hosts.pop() {
-        Some(host) if hosts.is_empty() => Ok((Some(discovered), host)),
+        Some(host) if hosts.is_empty() => Ok(host),
         Some(_) => Err(enody::Error::Debug(
             "Several devices: pick one with --host.".into(),
         )),
