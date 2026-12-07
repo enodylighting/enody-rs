@@ -252,6 +252,16 @@ enum Commands {
         #[arg(long)]
         key_id: Option<String>,
     },
+
+    /// Revoke every WiFi token on a USB-attached EP01; every WiFi client must pair again
+    WifiRevokeAllTokens {
+        /// The start of the host's identifier
+        #[arg(long)]
+        host: Option<String>,
+        /// Revoke without asking first
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// Which host a command goes to.
@@ -330,6 +340,9 @@ async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
         }
         Commands::WifiRevokeToken { host, key_id } => {
             wifi_revoke_token(host.as_deref(), key_id).await?
+        }
+        Commands::WifiRevokeAllTokens { host, yes } => {
+            wifi_revoke_all_tokens(host.as_deref(), yes).await?
         }
     }
 
@@ -1567,6 +1580,30 @@ async fn wifi_revoke_token(host: Option<&str>, key_id: Option<String>) -> Result
     Ok(())
 }
 
+async fn wifi_revoke_all_tokens(host: Option<&str>, yes: bool) -> Result<(), enody::Error> {
+    let (_environment, runtime, host) = usb_host(host).await?;
+    let question = format!(
+        "Revoke every WiFi token on {host}? Every paired client, Home Assistant included, \
+         must pair again. [y/N] "
+    );
+    if !yes && !confirmed(&prompt_line(&question)?) {
+        println!("Nothing revoked.");
+        return Ok(());
+    }
+    runtime.revoke_all_tokens().await?;
+    println!("Revoked every WiFi token on {host}.");
+    let mut store = TokenStore::load()?;
+    if forget(&mut store, |token| token.host_id == host) {
+        println!("Removed its saved token from {}.", store.save()?.display());
+    }
+    Ok(())
+}
+
+/// Whether the answer to a `[y/N]` question is yes.
+fn confirmed(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 /// The key id of the token saved here for `host`.
 fn saved_key_id(store: &TokenStore, host: &Identifier) -> Result<String, enody::Error> {
     store
@@ -1624,6 +1661,23 @@ mod tests {
             (Some("4f2a"), Some("k1"))
         );
         assert!(EnodyCLI::try_parse_from(["enody", "wifi-revoke-token", "k1"]).is_err());
+    }
+
+    #[test]
+    fn revoking_every_token_asks_first_unless_told_yes() {
+        assert!(matches!(
+            command(&["wifi-revoke-all-tokens"]),
+            Commands::WifiRevokeAllTokens {
+                host: None,
+                yes: false
+            }
+        ));
+        assert!(matches!(
+            command(&["wifi-revoke-all-tokens", "--host", "4f2a", "--yes"]),
+            Commands::WifiRevokeAllTokens { host: Some(host), yes: true } if host == "4f2a"
+        ));
+        assert!(["y", "Y", " yes "].into_iter().all(confirmed));
+        assert!(!["", "n", "no", "yess"].into_iter().any(confirmed));
     }
 
     #[test]
