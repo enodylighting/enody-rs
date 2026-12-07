@@ -242,6 +242,16 @@ enum Commands {
         #[arg(long, default_value_t = 2000)]
         timeout_ms: u64,
     },
+
+    /// Revoke a WiFi token on a USB-attached EP01: the one saved here, or --key-id
+    WifiRevokeToken {
+        /// The start of the host's identifier
+        #[arg(long)]
+        host: Option<String>,
+        /// Revoke this key id instead of the token saved here for the host
+        #[arg(long)]
+        key_id: Option<String>,
+    },
 }
 
 /// Which host a command goes to.
@@ -317,6 +327,9 @@ async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
         Commands::WifiSetup => wifi_setup().await?,
         Commands::WifiGenerateToken { timeout_ms } => {
             wifi_generate_token_from_mdns(Duration::from_millis(timeout_ms)).await?
+        }
+        Commands::WifiRevokeToken { host, key_id } => {
+            wifi_revoke_token(host.as_deref(), key_id).await?
         }
     }
 
@@ -1520,9 +1533,119 @@ async fn generate_token_for_runtime(
     Ok(())
 }
 
+/// The USB-attached host whose identifier starts with `prefix`, and the
+/// environment that keeps it attached.
+async fn usb_host(
+    prefix: Option<&str>,
+) -> Result<(UsbEnvironment, RemoteRuntime, Identifier), enody::Error> {
+    let environment = UsbEnvironment::new();
+    let mut hosts = Vec::new();
+    for runtime in environment.runtimes() {
+        if let Ok(host) = runtime.host().await {
+            hosts.push((runtime, host.identifier()));
+        }
+    }
+    hosts.retain(|(_, host)| host.to_string().starts_with(prefix.unwrap_or_default()));
+    let (runtime, host) = only(hosts)?;
+    Ok((environment, runtime, host))
+}
+
+async fn wifi_revoke_token(host: Option<&str>, key_id: Option<String>) -> Result<(), enody::Error> {
+    let (_environment, runtime, host) = usb_host(host).await?;
+    let mut store = TokenStore::load()?;
+    let key_id = match key_id {
+        Some(key_id) => key_id,
+        None => saved_key_id(&store, &host)?,
+    };
+    runtime.revoke_token(&key_id).await?;
+    println!("Revoked WiFi token {key_id} on {host}.");
+    if forget(&mut store, |token| {
+        token.host_id == host && token.key_id == key_id.as_str()
+    }) {
+        println!("Removed it from {}.", store.save()?.display());
+    }
+    Ok(())
+}
+
+/// The key id of the token saved here for `host`.
+fn saved_key_id(store: &TokenStore, host: &Identifier) -> Result<String, enody::Error> {
+    store
+        .tokens()
+        .iter()
+        .find(|token| &token.host_id == host)
+        .map(|token| token.key_id.to_string())
+        .ok_or_else(|| {
+            enody::Error::Debug(format!(
+                "No WiFi token for {host} is saved here; name one with --key-id."
+            ))
+        })
+}
+
+/// Drops the saved tokens a revoke made useless, and says whether there were any.
+fn forget(store: &mut TokenStore, revoked: impl Fn(&Token) -> bool) -> bool {
+    let saved = store.tokens().len();
+    store.retain(|token| !revoked(token));
+    store.tokens().len() < saved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command(args: &[&str]) -> Commands {
+        let args = [&["enody"][..], args].concat();
+        EnodyCLI::try_parse_from(args).unwrap().command
+    }
+
+    fn saved(host_id: Identifier, key_id: &str) -> Token {
+        Token {
+            host_id,
+            key_id: key_id.try_into().unwrap(),
+            data: Default::default(),
+        }
+    }
+
+    #[test]
+    fn revoking_a_token_takes_a_host_and_a_key_id() {
+        assert!(matches!(
+            command(&["wifi-revoke-token"]),
+            Commands::WifiRevokeToken {
+                host: None,
+                key_id: None
+            }
+        ));
+        let Commands::WifiRevokeToken { host, key_id } =
+            command(&["wifi-revoke-token", "--host", "4f2a", "--key-id", "k1"])
+        else {
+            panic!("not wifi-revoke-token");
+        };
+        assert_eq!(
+            (host.as_deref(), key_id.as_deref()),
+            (Some("4f2a"), Some("k1"))
+        );
+        assert!(EnodyCLI::try_parse_from(["enody", "wifi-revoke-token", "k1"]).is_err());
+    }
+
+    #[test]
+    fn a_revoke_drops_only_the_saved_token_it_made_useless() {
+        let (lamp, other) = (Identifier::from_u128(1), Identifier::from_u128(2));
+        let mut store = TokenStore::default();
+        store.upsert(saved(lamp, "k1"));
+        store.upsert(saved(other, "k2"));
+        assert_eq!(saved_key_id(&store, &lamp).unwrap(), "k1");
+        let unsaved = saved_key_id(&TokenStore::default(), &lamp);
+        assert!(
+            matches!(unsaved, Err(enody::Error::Debug(m)) if m.ends_with("name one with --key-id."))
+        );
+
+        assert!(!forget(&mut store, |token| {
+            token.host_id == lamp && token.key_id == "k9"
+        }));
+        assert!(forget(&mut store, |token| {
+            token.host_id == lamp && token.key_id == "k1"
+        }));
+        assert_eq!(store.tokens(), [saved(other, "k2")].as_slice());
+    }
 
     #[test]
     fn a_failure_prints_once_as_a_message() {

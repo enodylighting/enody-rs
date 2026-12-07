@@ -119,6 +119,11 @@ impl TokenStore {
         self.tokens
     }
 
+    /// Keeps only the tokens for which `keep` returns true.
+    pub fn retain(&mut self, keep: impl FnMut(&Token) -> bool) {
+        self.tokens.retain(keep);
+    }
+
     /// Inserts or replaces a token by host identifier.
     pub fn upsert(&mut self, token: Token) {
         if let Some(existing) = self
