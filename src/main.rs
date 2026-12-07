@@ -294,9 +294,10 @@ fn failure_message(error: &enody::Error) -> String {
     match error {
         enody::Error::Debug(message) => message.clone(),
         enody::Error::Outdated(version) => format!("This device's {}", outdated(version)),
-        enody::Error::TokenLimit => {
-            "This device's WiFi token slots are all taken; revoke some over USB.".into()
-        }
+        enody::Error::TokenLimit => "This device's WiFi token slots are all taken; revoke one \
+            over USB with `enody wifi-revoke-token`, or every one with \
+            `enody wifi-revoke-all-tokens`."
+            .into(),
         error => format!("Error: {error:?}"),
     }
 }
@@ -1707,7 +1708,8 @@ mod tests {
         assert_eq!(failure_message(&enody::Error::Debug(range.into())), range);
         let outdated = failure_message(&enody::Error::Outdated(Version::new(0, 2, 5)));
         assert!(outdated.starts_with("This device's firmware 0.2.5 is older than 0.3.0,"));
-        let slots = "This device's WiFi token slots are all taken; revoke some over USB.";
+        let slots = "This device's WiFi token slots are all taken; revoke one over USB with \
+                     `enody wifi-revoke-token`, or every one with `enody wifi-revoke-all-tokens`.";
         assert_eq!(failure_message(&enody::Error::TokenLimit), slots);
         assert_eq!(failure_message(&enody::Error::Timeout), "Error: Timeout");
     }
