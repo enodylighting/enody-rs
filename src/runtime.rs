@@ -553,6 +553,46 @@ pub mod remote {
             }
         }
 
+        /// Revoking writes the host's flash, which can outlast
+        /// [`Self::COMMAND_TIMEOUT`].
+        const TOKEN_REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+        /// Revoke the WiFi token with `key_id`, freeing its slot on the host.
+        ///
+        /// Hosts take this over USB only and refuse it over WiFi with
+        /// [`crate::Error::Permission`]. A key id the host does not hold
+        /// fails with [`crate::Error::Unknown`].
+        pub async fn revoke_token(&self, key_id: &str) -> Result<(), crate::Error> {
+            let key_id = key_id.try_into().map_err(|_| crate::Error::Argument)?;
+            match self.revoke(TokenCommand::Revoke(key_id)).await? {
+                TokenEvent::Revoked(_) => Ok(()),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        /// Revoke every WiFi token on the host, so every client paired over
+        /// WiFi needs a new token. Over USB only, like [`Self::revoke_token`].
+        pub async fn revoke_all_tokens(&self) -> Result<(), crate::Error> {
+            match self.revoke(TokenCommand::RevokeAll).await? {
+                TokenEvent::RevokedAll => Ok(()),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
+        async fn revoke(&self, command: TokenCommand) -> Result<TokenEvent, crate::Error> {
+            let command = Command::Runtime(RuntimeCommand::Token(command));
+            let message = self
+                .execute_command_with_timeout(
+                    CommandMessage::root(command, None),
+                    Self::TOKEN_REVOKE_TIMEOUT,
+                )
+                .await?;
+            match message.event {
+                Event::Runtime(RuntimeEvent::Token(event)) => Ok(event),
+                _ => Err(crate::Error::UnexpectedResponse),
+            }
+        }
+
         /// Read and deserialize a public stored setting.
         ///
         /// Private settings return [`crate::Error::Permission`], and missing
@@ -779,6 +819,87 @@ pub mod remote {
                 runtime.next_message().await,
                 Err(crate::Error::Timeout)
             ));
+        }
+
+        /// A host on current firmware that holds one WiFi token, `held`, and
+        /// revokes tokens as the firmware does over USB.
+        #[derive(Debug)]
+        struct Slots {
+            outbox: mpsc::UnboundedSender<Result<Message, crate::Error>>,
+            inbox: AsyncMutex<mpsc::UnboundedReceiver<Result<Message, crate::Error>>>,
+        }
+
+        #[async_trait]
+        impl RemoteRuntimeConnection for Slots {
+            fn identifier(&self) -> Identifier {
+                Identifier::nil()
+            }
+
+            fn is_connected(&self) -> bool {
+                true
+            }
+
+            async fn connect(&self) -> Result<(), crate::Error> {
+                Ok(())
+            }
+
+            async fn disconnect(&self) -> Result<(), crate::Error> {
+                Ok(())
+            }
+
+            async fn send_message(&self, message: Message) -> Result<(), crate::Error> {
+                let Message::Command(command) = message else {
+                    return Err(crate::Error::Argument);
+                };
+                let answer = match &command.command {
+                    Command::Host(HostCommand::Info) => Event::Host(HostEvent::Info(HostInfo {
+                        version: FIRMWARE_VERSION_MIN,
+                        identifier: Identifier::nil(),
+                    })),
+                    Command::Runtime(RuntimeCommand::Token(TokenCommand::Revoke(key)))
+                        if key == "held" =>
+                    {
+                        Event::Runtime(RuntimeEvent::Token(TokenEvent::Revoked(key.clone())))
+                    }
+                    Command::Runtime(RuntimeCommand::Token(TokenCommand::Revoke(_))) => {
+                        Event::Error(crate::Error::Unknown)
+                    }
+                    Command::Runtime(RuntimeCommand::Token(TokenCommand::RevokeAll)) => {
+                        Event::Runtime(RuntimeEvent::Token(TokenEvent::RevokedAll))
+                    }
+                    _ => Event::Error(crate::Error::Unsupported),
+                };
+                let answer = EventMessage::response_to(&command, answer);
+                let _ = self.outbox.send(Ok(Message::Event(answer)));
+                Ok(())
+            }
+
+            async fn recv_message(&self) -> Result<Message, crate::Error> {
+                self.inbox
+                    .lock()
+                    .await
+                    .recv()
+                    .await
+                    .unwrap_or(Err(crate::Error::Busy))
+            }
+        }
+
+        #[tokio::test]
+        async fn tokens_are_revoked_by_key_id_or_all_at_once() {
+            let (outbox, inbox) = mpsc::unbounded_channel();
+            let runtime = RemoteRuntime::new(Box::new(Slots {
+                outbox,
+                inbox: AsyncMutex::new(inbox),
+            }));
+            runtime.connect().await.unwrap();
+
+            runtime.revoke_token("held").await.unwrap();
+            let other = runtime.revoke_token("other").await;
+            assert!(matches!(other, Err(crate::Error::Unknown)));
+            let long = "k".repeat(crate::message::TOKEN_STRING_MAX_LEN + 1);
+            let too_long = runtime.revoke_token(&long).await;
+            assert!(matches!(too_long, Err(crate::Error::Argument)));
+            runtime.revoke_all_tokens().await.unwrap();
         }
 
         #[tokio::test]
