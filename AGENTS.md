@@ -70,7 +70,10 @@ local or embedded components:
 The host-side remote APIs are async inherent methods on concrete remote types.
 Remote objects own a cloned `runtime::remote::RemoteRuntime`; cloning is cheap
 and shares the same underlying connection, so callers can pass remote hosts,
-fixtures, sources, and emitters around without parent lifetimes.
+fixtures, sources, and emitters around without parent lifetimes. The connection
+stays open until the last clone is dropped, even after the environment that
+found it is dropped; `RemoteRuntime::disconnect()` closes it sooner and waits
+for teardown to finish.
 
 ## Discovery And Traversal
 

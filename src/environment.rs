@@ -15,7 +15,9 @@ pub trait Environment {
 
     /// Returns the list of currently known runtimes in this environment.
     /// Since RemoteRuntime implements Clone with a shared internal connection,
-    /// the returned runtimes can be freely cloned and shared.
+    /// the returned runtimes can be freely cloned and shared. A returned
+    /// runtime stays connected after this environment is dropped, until its
+    /// last clone is dropped.
     fn runtimes(&self) -> Vec<RemoteRuntime>;
 }
 
