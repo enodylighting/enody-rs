@@ -153,9 +153,6 @@ mod remote {
         runtime_event_rx: AsyncMutex<mpsc::Receiver<EnvironmentRuntimeEvent>>,
         discovery_task: Option<JoinHandle<()>>,
         discovery_timeout: Duration,
-        /// Cached runtime handle for use during Drop (when the tokio context may
-        /// not be active, e.g. when called from Python's garbage collector).
-        runtime_handle: Option<tokio::runtime::Handle>,
     }
 
     impl WifiEnvironment {
@@ -258,7 +255,6 @@ mod remote {
                 runtime_event_rx: AsyncMutex::new(runtime_event_rx),
                 discovery_task: None,
                 discovery_timeout: timeout,
-                runtime_handle: tokio::runtime::Handle::try_current().ok(),
             })
         }
 
@@ -490,17 +486,6 @@ mod remote {
 
             Some(stored)
         }
-
-        fn disconnect_runtime_with_handle(
-            runtime: &RemoteRuntime,
-            handle: &tokio::runtime::Handle,
-        ) -> Result<(), crate::Error> {
-            let handle = handle.clone();
-            let runtime = runtime.clone();
-            std::thread::spawn(move || handle.block_on(runtime.disconnect()))
-                .join()
-                .map_err(|_| crate::Error::Debug("disconnect thread panicked".to_string()))?
-        }
     }
 
     impl Environment for WifiEnvironment {
@@ -592,40 +577,10 @@ mod remote {
                 task.abort();
             }
 
-            let runtimes: Vec<RemoteRuntime> = {
-                let connected_guard = self.connected_runtimes.lock().unwrap();
-                connected_guard
-                    .iter()
-                    .map(|connected| connected.runtime.clone())
-                    .collect()
-            };
-
-            let handle = tokio::runtime::Handle::try_current()
-                .ok()
-                .or_else(|| self.runtime_handle.clone());
-
-            for runtime in runtimes {
-                if !runtime.is_connected() {
-                    continue;
-                }
-
-                let result = match &handle {
-                    Some(h) => Self::disconnect_runtime_with_handle(&runtime, h),
-                    None => {
-                        log::error!(
-                            "No tokio runtime available to disconnect WiFi runtime on drop"
-                        );
-                        continue;
-                    }
-                };
-
-                if let Err(e) = result {
-                    log::error!(
-                        "Failed to disconnect runtime on WifiEnvironment drop: {:?}",
-                        e
-                    );
-                }
-            }
+            // The aborted discovery task may still hold this list: release this
+            // environment's runtimes now, not when that task ends.
+            let runtimes = std::mem::take(&mut *self.connected_runtimes.lock().unwrap());
+            drop(runtimes);
         }
     }
 

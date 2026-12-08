@@ -48,7 +48,7 @@ pub mod remote {
         fmt::Debug,
         sync::{
             atomic::{AtomicBool, Ordering},
-            Arc,
+            Arc, Mutex, Weak,
         },
     };
     use tokio::sync::{mpsc, Mutex as AsyncMutex};
@@ -104,8 +104,21 @@ pub mod remote {
         /// Whether to log incoming Log events using the log crate
         logging_enabled: AtomicBool,
         /// The firmware version the host reported on this connection.
-        version: std::sync::Mutex<Option<Version>>,
-        dispatch_task: AsyncMutex<Option<JoinHandle<()>>>,
+        version: Mutex<Option<Version>>,
+        dispatch_task: Mutex<Option<JoinHandle<()>>>,
+    }
+
+    impl Drop for RemoteRuntimeInner {
+        fn drop(&mut self) {
+            if let Some(handle) = self
+                .dispatch_task
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                handle.abort();
+            }
+        }
     }
 
     /// A runtime that communicates with remote devices via a connection.
@@ -114,6 +127,12 @@ pub mod remote {
     /// operations for interacting with remote runtimes. It implements `Clone`
     /// to allow easy sharing of the connection across multiple remote resources
     /// (hosts, fixtures, sources, emitters).
+    ///
+    /// The connection stays open while any clone is held, including the clones
+    /// inside remote hosts, fixtures, sources and emitters, even after the
+    /// environment that found it is dropped. Dropping the last clone cancels
+    /// dispatch and releases the connection; call [`disconnect`](Self::disconnect)
+    /// to close it eagerly and await teardown.
     ///
     /// The command/response matching logic is handled at this layer, not in the
     /// connection. The connection is just a naive message transport.
@@ -133,15 +152,18 @@ pub mod remote {
                 message_tx,
                 message_rx: AsyncMutex::new(message_rx),
                 logging_enabled: AtomicBool::new(false),
-                version: std::sync::Mutex::new(None),
-                dispatch_task: AsyncMutex::new(None),
+                version: Mutex::new(None),
+                dispatch_task: Mutex::new(None),
             });
 
             Self { inner }
         }
 
-        async fn ensure_dispatch_task(inner: &Arc<RemoteRuntimeInner>) {
-            let mut task = inner.dispatch_task.lock().await;
+        fn ensure_dispatch_task(inner: &Arc<RemoteRuntimeInner>) {
+            let mut task = inner
+                .dispatch_task
+                .lock()
+                .expect("dispatch_task mutex poisoned");
             if task.as_ref().is_some_and(|handle| !handle.is_finished()) {
                 return;
             }
@@ -150,16 +172,20 @@ pub mod remote {
                 handle.abort();
             }
 
-            let dispatch_inner = inner.clone();
+            let connection = inner.connection.clone();
+            let weak = Arc::downgrade(inner);
             let handle = tokio::spawn(async move {
-                Self::message_dispatch_task(dispatch_inner).await;
+                Self::message_dispatch_task(connection, weak).await;
             });
             *task = Some(handle);
         }
 
         async fn stop_dispatch_task(inner: &Arc<RemoteRuntimeInner>) {
             let handle = {
-                let mut task = inner.dispatch_task.lock().await;
+                let mut task = inner
+                    .dispatch_task
+                    .lock()
+                    .expect("dispatch_task mutex poisoned");
                 task.take()
             };
             if let Some(handle) = handle {
@@ -202,12 +228,15 @@ pub mod remote {
             }
         }
 
-        /// Background task that receives messages from the connection and dispatches them.
-        /// Command responses are matched to pending registrations; other messages are
-        /// forwarded to the message channel.
-        async fn message_dispatch_task(inner: Arc<RemoteRuntimeInner>) {
+        async fn message_dispatch_task(
+            connection: Arc<dyn RemoteRuntimeConnection>,
+            weak: Weak<RemoteRuntimeInner>,
+        ) {
             loop {
-                let message = inner.connection.recv_message().await;
+                let message = connection.recv_message().await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
                 let message = match message {
                     Ok(msg) => msg,
                     Err(e) => {
@@ -229,11 +258,18 @@ pub mod remote {
                         };
 
                         if let Some(response_tx) = response_tx {
+                            // Never hold a strong Arc<RemoteRuntimeInner> across an await so
+                            // dropping the last RemoteRuntime triggers Drop immediately.
+                            drop(inner);
                             if response_tx.send(event.clone()).await.is_ok() {
                                 continue;
                             }
 
+                            let Some(inner) = weak.upgrade() else {
+                                break;
+                            };
                             Self::remove_pending_registration(&inner, &context).await;
+                            continue;
                         }
                     }
                 }
@@ -259,7 +295,7 @@ pub mod remote {
             *self.inner.version.lock().unwrap() = None;
 
             self.inner.connection.connect().await?;
-            Self::ensure_dispatch_task(&self.inner).await;
+            Self::ensure_dispatch_task(&self.inner);
             Ok(())
         }
 
@@ -685,7 +721,7 @@ pub mod remote {
         #[derive(Debug)]
         struct Pusher {
             version: Version,
-            filters: std::sync::Mutex<Vec<Filter>>,
+            filters: Mutex<Vec<Filter>>,
             outbox: mpsc::UnboundedSender<Result<Message, crate::Error>>,
             inbox: AsyncMutex<mpsc::UnboundedReceiver<Result<Message, crate::Error>>>,
         }
@@ -923,6 +959,90 @@ pub mod remote {
             let host = runtime.host().await.unwrap();
             assert_eq!(host.version(), Version::new(0, 2, 5));
             assert!(old(host.fixtures().await.map(|_| ())));
+        }
+
+        #[derive(Debug)]
+        struct Link(Arc<AtomicBool>);
+
+        impl Drop for Link {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
+        #[async_trait]
+        impl RemoteRuntimeConnection for Link {
+            fn identifier(&self) -> Identifier {
+                Identifier::nil()
+            }
+
+            fn is_connected(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+
+            async fn connect(&self) -> Result<(), crate::Error> {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+
+            async fn disconnect(&self) -> Result<(), crate::Error> {
+                self.0.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+
+            async fn send_message(&self, _message: Message) -> Result<(), crate::Error> {
+                Ok(())
+            }
+
+            async fn recv_message(&self) -> Result<Message, crate::Error> {
+                std::future::pending().await
+            }
+        }
+
+        async fn linked() -> (RemoteRuntime, Arc<AtomicBool>) {
+            let open = Arc::new(AtomicBool::new(false));
+            let runtime = RemoteRuntime::new(Box::new(Link(open.clone())));
+            runtime.connect().await.unwrap();
+            (runtime, open)
+        }
+
+        async fn wait_closed(open: &AtomicBool) {
+            let closed = async {
+                while open.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(1), closed)
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_held_clone_keeps_the_connection_open() {
+            let (runtime, open) = linked().await;
+            let held = runtime.clone();
+            drop(runtime);
+            assert!(held.is_connected());
+            drop(held);
+            wait_closed(&open).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_last_clone_releases_the_connection_from_any_thread() {
+            let (runtime, open) = linked().await;
+            tokio::spawn(async move { drop(runtime) }).await.unwrap();
+            wait_closed(&open).await;
+
+            let (runtime, open) = linked().await;
+            std::thread::spawn(move || drop(runtime)).join().unwrap();
+            wait_closed(&open).await;
+        }
+
+        #[tokio::test]
+        async fn a_current_thread_runtime_releases_the_last_clone_once_it_runs() {
+            let (runtime, open) = linked().await;
+            drop(runtime);
+            wait_closed(&open).await;
         }
     }
 }
