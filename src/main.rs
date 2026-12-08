@@ -31,12 +31,6 @@ macro_rules! vprintln {
 const WIFI_TOKEN_VERIFY_ATTEMPTS: usize = 8;
 const WIFI_TOKEN_VERIFY_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-struct DiscoveredRuntimes {
-    _usb_environment: Option<UsbEnvironment>,
-    _wifi_environment: Option<WifiEnvironment>,
-    runtimes: Vec<RemoteRuntime>,
-}
-
 /// The hosts behind `runtimes`. Says which run firmware too old for this tool.
 async fn collect_host_ids(runtimes: &[RemoteRuntime]) -> HashSet<Identifier> {
     let mut host_ids = HashSet::new();
@@ -60,7 +54,7 @@ fn outdated(version: &Version) -> String {
     )
 }
 
-async fn discover_runtimes() -> Result<DiscoveredRuntimes, enody::Error> {
+async fn discover_runtimes() -> Result<Vec<RemoteRuntime>, enody::Error> {
     let usb_environment = env::var_os("ENODY_DISABLE_USB")
         .filter(|value| !value.is_empty())
         .map(|_| None)
@@ -70,28 +64,17 @@ async fn discover_runtimes() -> Result<DiscoveredRuntimes, enody::Error> {
         .map(UsbEnvironment::runtimes)
         .unwrap_or_default();
     let usb_host_ids = collect_host_ids(&runtimes).await;
-    let wifi_environment = match WifiEnvironment::with_excluded_host_ids(
-        TokenStore::load()?.into_tokens(),
-        usb_host_ids,
-    )
-    .await
+    match WifiEnvironment::with_excluded_host_ids(TokenStore::load()?.into_tokens(), usb_host_ids)
+        .await
     {
         Ok(environment) => {
             let wifi = environment.runtimes();
             collect_host_ids(&wifi).await;
             runtimes.extend(wifi);
-            Some(environment)
         }
-        Err(error) => {
-            log::debug!("WiFi runtime discovery failed: {:?}", error);
-            None
-        }
-    };
-    Ok(DiscoveredRuntimes {
-        _usb_environment: usb_environment,
-        _wifi_environment: wifi_environment,
-        runtimes,
-    })
+        Err(error) => log::debug!("WiFi runtime discovery failed: {:?}", error),
+    }
+    Ok(runtimes)
 }
 
 #[derive(Parser)]
@@ -350,10 +333,8 @@ async fn run(cli: EnodyCLI) -> Result<(), enody::Error> {
     Ok(())
 }
 
-/// The one host a command means. Keeps what keeps it connected.
-async fn target_host(
-    target: &HostTarget,
-) -> Result<(Option<DiscoveredRuntimes>, RemoteHost), enody::Error> {
+/// The one host a command means.
+async fn target_host(target: &HostTarget) -> Result<RemoteHost, enody::Error> {
     let wanted = |host: &Identifier| {
         let prefix = target.host.as_deref().unwrap_or_default();
         host.to_string().starts_with(prefix)
@@ -366,17 +347,16 @@ async fn target_host(
             address.as_str(),
         )?;
         runtime.connect().await?;
-        return Ok((None, runtime.host().await?));
+        return runtime.host().await;
     }
-    let discovered = discover_runtimes().await?;
     let mut hosts = Vec::new();
-    for runtime in &discovered.runtimes {
+    for runtime in &discover_runtimes().await? {
         if let Ok(host) = runtime.host().await {
             hosts.push(host);
         }
     }
     hosts.retain(|host| wanted(&host.identifier()));
-    Ok((Some(discovered), only(hosts)?))
+    only(hosts)
 }
 
 /// The one host left after `--host`, or what to do about there being more or none.
@@ -415,10 +395,9 @@ struct SourceStateEntry {
 }
 
 async fn state_devices() -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
     let mut hosts = Vec::new();
 
-    for runtime in &discovered.runtimes {
+    for runtime in &discover_runtimes().await? {
         let host = runtime.host().await?;
         let fixtures = host.fixtures().await?;
         let mut fixture_outputs = Vec::with_capacity(fixtures.len());
@@ -456,11 +435,11 @@ async fn state_devices() -> Result<(), enody::Error> {
 }
 
 async fn list_devices() -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
-    if discovered.runtimes.is_empty() {
+    let runtimes = discover_runtimes().await?;
+    if runtimes.is_empty() {
         println!("No Enody devices found.");
     } else {
-        for runtime in &discovered.runtimes {
+        for runtime in &runtimes {
             let Ok(host) = runtime.host().await else {
                 println!("Failed to query host.");
                 continue;
@@ -474,8 +453,7 @@ async fn list_devices() -> Result<(), enody::Error> {
 }
 
 async fn info_devices() -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         println!("No Enody devices found.");
@@ -545,8 +523,7 @@ async fn info_devices() -> Result<(), enody::Error> {
 }
 
 async fn monitor_devices() -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         println!("No Enody devices found.");
@@ -578,7 +555,7 @@ async fn subscribe(subjects: &[String], target: &HostTarget) -> Result<(), enody
         .map(|subject| subject.as_str().try_into().map(Filter::Subject))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| enody::Error::Argument)?;
-    let (_connected, host) = target_host(target).await?;
+    let host = target_host(target).await?;
     let runtime = host.runtime();
     // A USB link outlives this process, so start from nothing and leave nothing.
     runtime.unsubscribe_all().await?;
@@ -715,8 +692,7 @@ async fn hotplug_monitor() -> Result<(), enody::Error> {
 async fn set_blackbody(cct: f32, flux: f32, verbose: bool) -> Result<(), enody::Error> {
     use enody::message::{Configuration, Flux};
 
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         vprintln!(verbose, "No Enody devices found.");
@@ -766,8 +742,7 @@ async fn set_blackbody(cct: f32, flux: f32, verbose: bool) -> Result<(), enody::
 async fn set_chromaticity(x: f32, y: f32, flux: f32, verbose: bool) -> Result<(), enody::Error> {
     use enody::message::{Chromaticity, Configuration, Flux};
 
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         vprintln!(verbose, "No Enody devices found.");
@@ -818,8 +793,7 @@ async fn scan(flux: f32, duration_ms: u64) -> Result<(), enody::Error> {
     use enody::message::{Configuration, Flux};
     use std::time::Duration;
 
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         println!("No Enody devices found.");
@@ -910,8 +884,7 @@ async fn download_spectral_data(output_path: &str) -> Result<(), enody::Error> {
         )));
     }
 
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         println!("No Enody devices found.");
@@ -1005,8 +978,7 @@ async fn strobe(
     use enody::message::{Configuration, Flux};
     use std::time::Duration;
 
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         vprintln!(verbose, "No Enody devices found.");
@@ -1150,8 +1122,7 @@ async fn fade(
 ) -> Result<(), enody::Error> {
     use enody::message::{Configuration, FixtureState, Flux, Transition, TransitionMethod};
 
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         vprintln!(verbose, "No Enody devices found.");
@@ -1196,8 +1167,7 @@ async fn fade(
 }
 
 async fn setting_get(key: &str, verbose: bool) -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         println!("No Enody devices found.");
@@ -1224,8 +1194,7 @@ async fn setting_get(key: &str, verbose: bool) -> Result<(), enody::Error> {
 
 // Action commands — verbose-gated (like set_blackbody / set_chromaticity):
 async fn setting_set(key: &str, value: &str, verbose: bool) -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         vprintln!(verbose, "No Enody devices found.");
@@ -1248,8 +1217,7 @@ async fn setting_set(key: &str, value: &str, verbose: bool) -> Result<(), enody:
 }
 
 async fn setting_delete(key: &str, verbose: bool) -> Result<(), enody::Error> {
-    let discovered = discover_runtimes().await?;
-    let runtimes = &discovered.runtimes;
+    let runtimes = &discover_runtimes().await?;
 
     if runtimes.is_empty() {
         vprintln!(verbose, "No Enody devices found.");
@@ -1266,22 +1234,12 @@ async fn setting_delete(key: &str, verbose: bool) -> Result<(), enody::Error> {
     Ok(())
 }
 
-struct SelectedRuntime {
-    _environment: UsbEnvironment,
-    runtime: enody::runtime::remote::RemoteRuntime,
-}
-
-async fn first_usb_runtime() -> Result<SelectedRuntime, enody::Error> {
-    let environment = UsbEnvironment::new();
-    let runtimes = environment.runtimes();
-    let runtime = runtimes
+async fn first_usb_runtime() -> Result<RemoteRuntime, enody::Error> {
+    UsbEnvironment::new()
+        .runtimes()
         .into_iter()
         .next()
-        .ok_or(enody::Error::InsufficientData)?;
-    Ok(SelectedRuntime {
-        _environment: environment,
-        runtime,
-    })
+        .ok_or(enody::Error::InsufficientData)
 }
 
 fn print_wifi_networks(networks: &[Network]) {
@@ -1323,8 +1281,8 @@ fn print_wifi_networks(networks: &[Network]) {
 }
 
 async fn wifi_setup() -> Result<(), enody::Error> {
-    let selected = first_usb_runtime().await?;
-    let host = selected.runtime.host().await?;
+    let runtime = first_usb_runtime().await?;
+    let host = runtime.host().await?;
 
     println!("Scanning for WiFi networks...");
     let networks = host.wifi_scan().await?;
@@ -1336,7 +1294,7 @@ async fn wifi_setup() -> Result<(), enody::Error> {
     println!("Joined WiFi network {:?}.", ssid);
 
     println!("Generating authentication token...");
-    generate_token_for_runtime(&selected.runtime).await
+    generate_token_for_runtime(&runtime).await
 }
 
 async fn wifi_generate_token_from_mdns(timeout: Duration) -> Result<(), enody::Error> {
@@ -1547,25 +1505,20 @@ async fn generate_token_for_runtime(
     Ok(())
 }
 
-/// The USB-attached host whose identifier starts with `prefix`, and the
-/// environment that keeps it attached.
-async fn usb_host(
-    prefix: Option<&str>,
-) -> Result<(UsbEnvironment, RemoteRuntime, Identifier), enody::Error> {
-    let environment = UsbEnvironment::new();
+/// The USB-attached host whose identifier starts with `prefix`.
+async fn usb_host(prefix: Option<&str>) -> Result<(RemoteRuntime, Identifier), enody::Error> {
     let mut hosts = Vec::new();
-    for runtime in environment.runtimes() {
+    for runtime in UsbEnvironment::new().runtimes() {
         if let Ok(host) = runtime.host().await {
             hosts.push((runtime, host.identifier()));
         }
     }
     hosts.retain(|(_, host)| host.to_string().starts_with(prefix.unwrap_or_default()));
-    let (runtime, host) = only(hosts)?;
-    Ok((environment, runtime, host))
+    only(hosts)
 }
 
 async fn wifi_revoke_token(host: Option<&str>, key_id: Option<String>) -> Result<(), enody::Error> {
-    let (_environment, runtime, host) = usb_host(host).await?;
+    let (runtime, host) = usb_host(host).await?;
     let mut store = TokenStore::load()?;
     let key_id = match key_id {
         Some(key_id) => key_id,
@@ -1582,7 +1535,7 @@ async fn wifi_revoke_token(host: Option<&str>, key_id: Option<String>) -> Result
 }
 
 async fn wifi_revoke_all_tokens(host: Option<&str>, yes: bool) -> Result<(), enody::Error> {
-    let (_environment, runtime, host) = usb_host(host).await?;
+    let (runtime, host) = usb_host(host).await?;
     let question = format!(
         "Revoke every WiFi token on {host}? Every paired client, Home Assistant included, \
          must pair again. [y/N] "
