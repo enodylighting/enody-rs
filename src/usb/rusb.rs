@@ -1,5 +1,6 @@
 use std::{
     fmt::Debug,
+    ops::Deref,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -7,7 +8,7 @@ use std::{
 use async_trait::async_trait;
 use rusb::{Context, Device, DeviceDescriptor, DeviceHandle, UsbContext};
 use tokio::{
-    sync::{broadcast, mpsc, RwLock},
+    sync::{broadcast, broadcast::error::TryRecvError, mpsc, RwLock},
     task::JoinHandle,
 };
 
@@ -47,10 +48,63 @@ pub(crate) fn rusb_log_shim(level: rusb::LogLevel, message: String) {
 }
 
 #[derive(Debug)]
+struct UsbHandle(DeviceHandle<Context>);
+
+impl Deref for UsbHandle {
+    type Target = DeviceHandle<Context>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for UsbHandle {
+    fn drop(&mut self) {
+        if let Err(e) = self
+            .0
+            .release_interface(RusbDeviceConnection::CDC_DATA_INTERFACE)
+        {
+            log::warn!("Failed to release USB interface: {:?}", e);
+        }
+
+        // Re-attach kernel drivers so that cdc_acm (or similar) can bind
+        // again, restoring /dev/ttyACMx for the serial port backend and the
+        // firmware update path.
+        for interface in [
+            RusbDeviceConnection::CDC_CONTROL_INTERFACE,
+            RusbDeviceConnection::CDC_DATA_INTERFACE,
+        ] {
+            match self.0.attach_kernel_driver(interface) {
+                Ok(_) => log::trace!("Re-attached kernel driver on interface {}", interface),
+                Err(rusb::Error::NotFound)
+                | Err(rusb::Error::NoDevice)
+                | Err(rusb::Error::NotSupported) => {}
+                Err(e) => {
+                    log::trace!(
+                        "Could not re-attach kernel driver on interface {}: {:?}",
+                        interface,
+                        e
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 struct RusbDeviceConnection {
-    handle: Arc<DeviceHandle<Context>>,
-    message_rx_task: JoinHandle<Result<(), crate::Error>>,
+    handle: Arc<UsbHandle>,
+    message_rx_task: Option<JoinHandle<Result<(), crate::Error>>>,
     shutdown: broadcast::Sender<()>,
+}
+
+impl Drop for RusbDeviceConnection {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(());
+        if let Some(task) = self.message_rx_task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl RusbDeviceConnection {
@@ -120,7 +174,7 @@ impl RusbDeviceConnection {
         // initialize the connection handle to device
         let device_handle = Self::initialize_device_handle(device)?;
 
-        let shared_device_handle = Arc::new(device_handle);
+        let shared_device_handle = Arc::new(UsbHandle(device_handle));
 
         // initialize message task communication queues
         let (message_tx, message_rx) = mpsc::channel(MESSAGE_CHANNEL_SIZE);
@@ -135,52 +189,25 @@ impl RusbDeviceConnection {
 
         let instance = Self {
             handle: shared_device_handle,
-            message_rx_task,
+            message_rx_task: Some(message_rx_task),
             shutdown,
         };
         Ok((instance, message_rx))
     }
 
-    async fn close(self) -> Result<(), crate::Error> {
-        // stop the message rx task
+    async fn close(mut self) -> Result<(), crate::Error> {
         let _ = self.shutdown.send(());
-        let task_result = self
-            .message_rx_task
-            .await
-            .map_err(|_| crate::Error::USB("failed to join message_rx_task".to_string()))?;
-        task_result?;
-
-        // release the handle
-        if let Err(e) = self.handle.release_interface(Self::CDC_DATA_INTERFACE) {
-            log::warn!("Failed to release USB interface: {:?}", e);
+        if let Some(task) = self.message_rx_task.take() {
+            let task_result = task
+                .await
+                .map_err(|_| crate::Error::USB("failed to join message_rx_task".to_string()))?;
+            task_result?;
         }
-
-        // Re-attach kernel drivers so that cdc_acm (or similar) can bind
-        // again, restoring /dev/ttyACMx for the serial port backend and the
-        // firmware update path.
-        for interface in [Self::CDC_CONTROL_INTERFACE, Self::CDC_DATA_INTERFACE] {
-            match self.handle.attach_kernel_driver(interface) {
-                Ok(_) => log::trace!("Re-attached kernel driver on interface {}", interface),
-                Err(rusb::Error::NotFound)
-                | Err(rusb::Error::NoDevice)
-                | Err(rusb::Error::NotSupported) => {
-                    // No driver to re-attach, device gone, or platform doesn't support it — fine.
-                }
-                Err(e) => {
-                    log::trace!(
-                        "Could not re-attach kernel driver on interface {}: {:?}",
-                        interface,
-                        e
-                    );
-                }
-            }
-        }
-
         Ok(())
     }
 
     fn message_rx_closure(
-        device_handle: &Arc<DeviceHandle<Context>>,
+        device_handle: &Arc<UsbHandle>,
         message_tx: mpsc::Sender<Message>,
         mut task_shutdown: broadcast::Receiver<()>,
     ) -> impl FnOnce() -> Result<(), crate::Error> {
@@ -210,7 +237,7 @@ impl RusbDeviceConnection {
                     }
                 }
 
-                if let Ok(_reason) = task_shutdown.try_recv() {
+                if !matches!(task_shutdown.try_recv(), Err(TryRecvError::Empty)) {
                     log::trace!("USB connection read task shutdown");
                     return Ok(());
                 }
@@ -218,7 +245,7 @@ impl RusbDeviceConnection {
         }
     }
 
-    fn handle(&self) -> &Arc<DeviceHandle<Context>> {
+    fn handle(&self) -> &Arc<UsbHandle> {
         &self.handle
     }
 

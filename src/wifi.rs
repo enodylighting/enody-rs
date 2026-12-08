@@ -633,7 +633,15 @@ mod remote {
     struct ConnectionState {
         writer: Arc<AsyncMutex<OwnedWriteHalf>>,
         noise: Arc<AsyncMutex<snow::TransportState>>,
-        read_task: JoinHandle<Result<(), crate::Error>>,
+        read_task: Option<JoinHandle<Result<(), crate::Error>>>,
+    }
+
+    impl Drop for ConnectionState {
+        fn drop(&mut self) {
+            if let Some(read_task) = self.read_task.take() {
+                read_task.abort();
+            }
+        }
     }
 
     /// Authenticated TCP/Noise connection to one WiFi runtime.
@@ -833,7 +841,7 @@ mod remote {
             *connection = Some(ConnectionState {
                 writer: Arc::new(AsyncMutex::new(write_half)),
                 noise,
-                read_task,
+                read_task: Some(read_task),
             });
 
             drop(connection);
@@ -847,9 +855,11 @@ mod remote {
                 let mut connection = self.connection.write().await;
                 connection.take()
             };
-            if let Some(connection) = connection {
-                connection.read_task.abort();
-                let _ = connection.read_task.await;
+            if let Some(mut connection) = connection {
+                if let Some(read_task) = connection.read_task.take() {
+                    read_task.abort();
+                    let _ = read_task.await;
+                }
             }
 
             let mut rx = self.message_rx.lock().await;
@@ -1779,6 +1789,67 @@ mod remote {
             assert_eq!(device.port, Some(WIFI_PORT));
             assert_eq!(device.protocol.as_deref(), Some(WIFI_PROTOCOL));
             assert_eq!(device.auth.as_deref(), Some(WIFI_AUTH));
+        }
+
+        #[tokio::test]
+        async fn dropping_a_wifi_connection_aborts_its_read_task() {
+            let key = [0x42u8; 32];
+            let key_id = "drop-test";
+            let host_id = uuid::Uuid::from_bytes([0x33u8; 16]);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let Request::Hello { .. } = read_frame::<_, Request>(&mut stream).await.unwrap()
+                else {
+                    panic!("expected Hello");
+                };
+                let Request::Noise { payload } =
+                    read_frame::<_, Request>(&mut stream).await.unwrap()
+                else {
+                    panic!("expected Noise handshake");
+                };
+
+                let mut responder = build_noise_responder(&key, key_id, host_id);
+                let mut empty = [0u8; 0];
+                responder.read_message(&payload, &mut empty).unwrap();
+                let mut reply = [0u8; WIFI_FRAME_PAYLOAD_MAX_LEN];
+                let reply_len = responder.write_message(&[], &mut reply).unwrap();
+                write_frame(
+                    &mut stream,
+                    &Response::Noise {
+                        payload: HVec::from_slice(&reply[..reply_len]).unwrap(),
+                    },
+                )
+                .await
+                .unwrap();
+                stream
+            });
+
+            let token = Token {
+                host_id,
+                key_id: HString::try_from(key_id).unwrap(),
+                data: HVec::from_slice(&key).unwrap(),
+            };
+            let connection = WifiConnection::from_endpoint(&token, address.to_string()).unwrap();
+            connection.connect().await.unwrap();
+            let _peer = server.await.unwrap();
+
+            let noise = {
+                let state = connection.connection.read().await;
+                Arc::downgrade(&state.as_ref().unwrap().noise)
+            };
+            drop(connection);
+
+            let closed = async {
+                while noise.strong_count() > 0 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(1), closed)
+                .await
+                .unwrap();
         }
     }
 }

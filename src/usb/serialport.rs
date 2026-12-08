@@ -9,7 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use tokio::{
-    sync::{broadcast, mpsc, Mutex as AsyncMutex, RwLock},
+    sync::{broadcast, broadcast::error::TryRecvError, mpsc, Mutex as AsyncMutex, RwLock},
     task::JoinHandle,
 };
 
@@ -38,8 +38,17 @@ const HOTPLUG_TASK_TIMEOUT: Duration = Duration::from_millis(1_000);
 #[derive(Debug)]
 struct SerialPortConnection {
     serial_tx: std_mpsc::Sender<Vec<u8>>,
-    message_rx_task: JoinHandle<Result<(), crate::Error>>,
+    message_rx_task: Option<JoinHandle<Result<(), crate::Error>>>,
     shutdown: broadcast::Sender<()>,
+}
+
+impl Drop for SerialPortConnection {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(());
+        if let Some(task) = self.message_rx_task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl SerialPortConnection {
@@ -134,7 +143,7 @@ impl SerialPortConnection {
                     }
                 }
 
-                if let Ok(_reason) = task_shutdown.try_recv() {
+                if !matches!(task_shutdown.try_recv(), Err(TryRecvError::Empty)) {
                     log::trace!("Serial connection read task shutdown");
                     return Ok(());
                 }
@@ -155,19 +164,21 @@ impl SerialPortConnection {
 
         let connection = Self {
             serial_tx,
-            message_rx_task,
+            message_rx_task: Some(message_rx_task),
             shutdown,
         };
         Ok((connection, message_rx))
     }
 
-    async fn close(self) -> Result<(), crate::Error> {
+    async fn close(mut self) -> Result<(), crate::Error> {
         let _ = self.shutdown.send(());
-        let task_result = self
-            .message_rx_task
-            .await
-            .map_err(|_| crate::Error::USB("failed to join serial message task".to_string()))?;
-        task_result
+        if let Some(task) = self.message_rx_task.take() {
+            let task_result = task
+                .await
+                .map_err(|_| crate::Error::USB("failed to join serial message task".to_string()))?;
+            task_result?;
+        }
+        Ok(())
     }
 
     fn send_payload(&self, payload: Vec<u8>) -> Result<(), crate::Error> {
