@@ -59,7 +59,9 @@ pub mod remote {
     /// This trait abstracts the connection layer, handling only the transport
     /// concerns: connecting, disconnecting, and sending/receiving messages.
     /// The connection is a naive message shuttler with no command/response logic.
-    /// Implementations must handle their own internal synchronization.
+    /// Implementations must handle their own internal synchronization and
+    /// release their transport resources when dropped; [`disconnect`](Self::disconnect)
+    /// closes the transport eagerly and waits for teardown to finish.
     #[async_trait]
     pub trait RemoteRuntimeConnection: Debug + Send + Sync {
         /// Returns the stable identifier for the remote runtime connection.
